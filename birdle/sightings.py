@@ -109,11 +109,11 @@ def caption(sightings: SightingsMap, region_code: str) -> str:
     # The map already shows which region this counts
     when = f"in {sightings.year}"
     if count == 0:
-        text = f"Not reported {when}"
+        text = f"No reports {when}"
     elif count == 1:
-        text = f"Reported once {when}" + (f", in {place}" if place else "")
+        text = f"1 report {when}" + (f", in {place}" if place else "")
     else:
-        text = f"Reported {count:,} times {when}" + (f", led by {place}" if place else "")
+        text = f"{count:,} reports {when}" + (f", most often in {place}" if place else "")
     note = (
         " eBird hides some of this bird's locations to protect it." if region.get("hidden") else ""
     )

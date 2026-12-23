@@ -88,17 +88,36 @@ class Ebird:
         """The all-time species list of each place."""
         return self._get_all([f"product/spplist/{place}" for place in sorted(places)], set)
 
-    def escapees(self, places: set[str]) -> set[str]:
-        """Species labeled in the last 30 days, and only ever as an escapee or provisional."""
+    def _labels(self, paths: list[str]) -> list[set[tuple[str, str | None]]]:
+        return self._get_all(
+            paths, lambda rows: {(row["speciesCode"], row.get("exoticCategory")) for row in rows}
+        )
+
+    def escapees(self, places: set[str], species: set[str]) -> set[str]:
+        """Which of the species were seen in the last 30 days only as escapees or provisional."""
         # One place per request: combined requests return a single label per species
-        labels = defaultdict(set)
-        for answer in self._get_all(
-            [f"data/obs/{place}/recent?back=30" for place in sorted(places)],
-            lambda rows: {(row["speciesCode"], row.get("exoticCategory")) for row in rows},
+        ordered = sorted(places)
+        seen_in = defaultdict(set)
+        cleared = set()
+        for place, answer in zip(
+            ordered, self._labels([f"data/obs/{place}/recent?back=30" for place in ordered])
         ):
-            for species, label in answer:
-                labels[species].add(label)
-        return {species for species, seen in labels.items() if seen <= ESCAPEE_LABELS}
+            for code, label in answer:
+                seen_in[code].add(place)
+                if label not in ESCAPEE_LABELS:
+                    cleared.add(code)
+
+        # Those labels are only from each bird's latest sighting, and a native bird's can be
+        # provisional, so look at all its sightings before calling it an escapee
+        suspects = species & seen_in.keys() - cleared
+        paths = [
+            f"data/obs/{place}/recent/{code}?back=30"
+            for code in sorted(suspects)
+            for place in sorted(seen_in[code])
+        ]
+        for answer in self._labels(paths):
+            cleared |= {code for code, label in answer if label not in ESCAPEE_LABELS}
+        return suspects - cleared
 
 
 def _epithet(scientific_name: str) -> str:
@@ -192,17 +211,18 @@ def _hidden_birds(region: str, sightings: Sightings, ebird: Ebird) -> set[str]:
     }
 
 
-def _escapees(region: str, ebird: Ebird) -> set[str]:
+def _escapees(region: str, species: set[str], ebird: Ebird) -> set[str]:
     if region == "world":
         return set()  # an escaped bird still lives wild somewhere
-    return ebird.escapees(_lower48_states(ebird) if region == "lower48" else _countries(region))
+    places = _lower48_states(ebird) if region == "lower48" else _countries(region)
+    return ebird.escapees(places, species)
 
 
 def species_in(region: str, sightings: Sightings, ebird: Ebird) -> set[str]:
     """Codes of the species that belong in a region. Raises EbirdError if eBird fails."""
     species = {code for code in sightings.counts[region] if sightings.belongs(code, region)}
     species |= _hidden_birds(region, sightings, ebird)
-    species -= _escapees(region, ebird)
+    species -= _escapees(region, species, ebird)
     if region == "na":
         # Birds that belong in part of North America belong in all of it
         species |= species_in("lower48", sightings, ebird) | species_in("ca", sightings, ebird)

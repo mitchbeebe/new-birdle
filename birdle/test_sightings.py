@@ -137,7 +137,7 @@ class GameTests(TestCase):
     def test_unsolved_game_never_names_the_bird(self):
         add_map(self.bird)
         page = self.play()
-        self.assertIn("Reported 50 times in the Lower 48 in 2025, most often in Texas.", page)
+        self.assertIn("Reported 50 times in 2025, led by Texas.", page)
         self.assertIn("eBird via GBIF", page)
         self.assert_secret(page)
 
@@ -191,6 +191,13 @@ class GameTests(TestCase):
         self.assertNotIn("/map/", page)
         self.assert_secret(page)
 
+    def test_practice_answers_have_photos(self):
+        other = make_bird("other1", "Other Bird", "Other bird")
+        BirdRegion.objects.create(bird=other, region=self.region)
+        for _ in range(10):
+            page = self.client.get("/practice/Any/Any")
+            self.assertEqual(page.context["answer"], self.bird)
+
     def test_practice(self):
         add_map(self.bird)
         page = self.client.get("/practice/USA%20Lower%2048/Any").content.decode()
@@ -209,13 +216,11 @@ class CaptionTests(TestCase):
         return caption(SightingsMap(year=2025, regions={region: info}), region)
 
     def test_wording(self):
-        self.assertEqual(self.text(n=0), "Not reported in the Lower 48 in 2025.")
-        self.assertEqual(
-            self.text(n=1, place="Texas"), "Reported once in the Lower 48 in 2025, in Texas."
-        )
+        self.assertEqual(self.text(n=0), "Not reported in 2025.")
+        self.assertEqual(self.text(n=1, place="Texas"), "Reported once in 2025, in Texas.")
         self.assertEqual(
             self.text("world", n=1234, place="Texas, United States"),
-            "Reported 1,234 times worldwide in 2025, most often in Texas, United States.",
+            "Reported 1,234 times in 2025, led by Texas, United States.",
         )
         self.assertIn("eBird hides some of this bird's locations", self.text(n=900, hidden=True))
 

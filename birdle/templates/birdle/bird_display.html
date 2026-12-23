@@ -12,10 +12,7 @@
           {% endif %}
           <div class="img-label-wrap">
             {% if img.caption %}
-            <span class="img-label map-caption">
-              {{ img.caption }}
-              <small>Darker squares: more sightings. Data: <a href="https://www.gbif.org/dataset/4fa7b334-ce0d-4e88-aaae-2e0c138d049e" target="_blank" rel="noopener">eBird via GBIF</a> (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>)</small>
-            </span>
+            <span class="img-label map-caption">{{ img.caption }}</span>
             {% else %}
             <span class="img-label">{% if img.hidden %}Sightings{% else %}{{ img.label }}{% endif %}</span>
             {% endif %}

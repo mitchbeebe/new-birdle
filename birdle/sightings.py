@@ -106,13 +106,14 @@ def unpack_cells(data: bytes) -> list[tuple[float, float, int, int]]:
 def caption(sightings: SightingsMap, region_code: str) -> str:
     region = sightings.regions.get(region_code, {})
     count, place = region.get("n", 0), region.get("place")
-    where = f"{PLACES[region_code]} in {sightings.year}"
+    # The map already shows which region this counts
+    when = f"in {sightings.year}"
     if count == 0:
-        text = f"Not reported {where}"
+        text = f"Not reported {when}"
     elif count == 1:
-        text = f"Reported once {where}" + (f", in {place}" if place else "")
+        text = f"Reported once {when}" + (f", in {place}" if place else "")
     else:
-        text = f"Reported {count:,} times {where}" + (f", most often in {place}" if place else "")
+        text = f"Reported {count:,} times {when}" + (f", led by {place}" if place else "")
     note = (
         " eBird hides some of this bird's locations to protect it." if region.get("hidden") else ""
     )
@@ -132,7 +133,7 @@ def map_image(bird: Bird, region_code: str) -> dict[str, str] | None:
     text = caption(sightings, region_code)
     return {
         "url": reverse("sightings_map", args=[sightings.token, region_code]),
-        "alt": f"Map of eBird sightings. {text}",
+        "alt": f"Map of eBird sightings {PLACES[region_code]}. {text}",
         "caption": text,
     }
 

@@ -22,20 +22,23 @@ from random import choices
 from pandas import date_range
 
 
-def random_bird(region_code="world"):
-    # Randomly draw a bird from the region provided, excluding birds
-    # used in the most recent games for that region so no species repeats
-    # until the rest of the pool has cycled through. Only birds with at least two
-    # saved photos qualify, since eBird may refuse to give us new ones.
-    region = Region.objects.get(code=region_code)
-    with_photos = (
+def birds_with_photos():
+    """Ids of birds with at least two saved photos, since eBird may refuse to give us new ones."""
+    return (
         Image.objects.exclude(label="Range")
         .values("bird")
         .annotate(photos=Count("id"))
         .filter(photos__gte=2)
-        .values("bird")
+        .values_list("bird", flat=True)
     )
-    birdregions = BirdRegion.objects.filter(region=region, bird__in=with_photos)
+
+
+def random_bird(region_code="world"):
+    # Randomly draw a bird from the region provided, excluding birds
+    # used in the most recent games for that region so no species repeats
+    # until the rest of the pool has cycled through.
+    region = Region.objects.get(code=region_code)
+    birdregions = BirdRegion.objects.filter(region=region, bird__in=birds_with_photos())
     pool_size = birdregions.count()
 
     cooldown = max(pool_size - 1, 0)
@@ -337,8 +340,9 @@ def practice(request, **kwargs):
                     birdregions = birdregions.filter(bird__family=decoded_family)
                 birds = [x.bird for x in birdregions]
 
-            birds_choices = choices(birds, k=4)
-            bird = choices(birds_choices, k=1)[0]
+            with_photos = set(birds_with_photos())
+            bird = choices([b for b in birds if b.pk in with_photos] or birds, k=1)[0]
+            birds_choices = [bird, *choices(birds, k=3)]
             region_code = Region.objects.filter(name=decoded_region).values_list("code", flat=True)
             imgs = get_bird_images(bird, region_code.first() or "world")
             options = list(set([bird.name for bird in birds_choices]))

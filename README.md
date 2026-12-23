@@ -15,3 +15,34 @@ The new game features several improvements:
 Future features may include account creation, leaderboards, practice stats, additional media on the bird of the day such as bird calls, and more.
 
 ![](early_demo.gif)
+
+## Running it locally
+
+You need [uv](https://docs.astral.sh/uv/) and Postgres, with a database called `birdle` and a user `postgres` whose password is `admin`.
+
+1. Create a file called `.env` in the project folder:
+
+   ```
+   DJANGO_SECRET_KEY=any-random-text
+
+   # Only needed to update the bird data
+   EBIRD_API_KEY=your-ebird-key
+   GBIF_USER=your-gbif-username
+   GBIF_PASSWORD=your-gbif-password
+   ```
+
+   `DJANGO_SECRET_KEY` is private to your copy of the app. The [eBird key](https://ebird.org/api/keygen) and [GBIF account](https://www.gbif.org/) are free, and are sent to those services.
+
+2. Create the tables, then load the birds, sightings and region lists:
+
+   ```
+   uv run python manage.py migrate
+   uv run python manage.py import_regions
+   uv run python manage.py sync_taxonomy
+   uv run python manage.py load_sightings      # about 10 minutes
+   uv run python manage.py update_birdregions  # can be slow, eBird limits requests
+   ```
+
+3. Add photos. The daily bird must have at least two, and a new database has none. Run `uv run python manage.py createsuperuser`, then add two images for a bird in the World region at `http://localhost:8001/admin/`.
+
+4. Start the app with `uv run python manage.py runserver 8001` and open `http://localhost:8001/`.

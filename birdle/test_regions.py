@@ -42,7 +42,8 @@ class FakeEbird:
     """Stands in for requests.get."""
 
     def __init__(self):
-        self.labels = {}  # place -> {species: exoticCategory}
+        self.labels = {}  # place -> {species: exoticCategory of its latest sighting}
+        self.earlier = {}  # place -> {species: exoticCategory of an earlier sighting}
         self.lists = {}  # place -> [species]
         self.broken = None  # part of a path that fails
 
@@ -59,9 +60,13 @@ class FakeEbird:
             return [{"code": f"{parts[-1]}-{state}"} for state in states[parts[-1]]]
         if path.startswith("product/spplist/"):
             return self.lists.get(parts[-1], [])
+        sightings = list(self.labels.get(parts[2], {}).items())
+        if len(parts) == 5:  # every recent sighting of one species
+            sightings += self.earlier.get(parts[2], {}).items()
+            sightings = [row for row in sightings if row[0] == parts[4].split("?")[0]]
         return [
             {"speciesCode": species} | ({"exoticCategory": label} if label else {})
-            for species, label in self.labels.get(parts[2], {}).items()
+            for species, label in sightings
         ]
 
 
@@ -161,6 +166,21 @@ class UpdateBirdRegionsTests(TestCase):
         self.assertEqual(self.birds_in("lower48"), {"common", "everywhere", "in-us"})
         # North America includes the lower 48's hidden birds
         self.assertEqual(self.birds_in("na"), {"common", "everywhere", "in-us"})
+
+    def test_native_bird_whose_latest_sighting_is_provisional_is_in(self):
+        for code in ("native", "escapee", "junglefowl"):
+            self.see(make_bird(code), 50, ["na"])
+        self.ebird.labels = {
+            "MX": {"native": "P", "escapee": "P"},
+            "US": {"native": "X", "junglefowl": "X"},
+        }
+        # Naturalized (N) in part of the region is enough
+        self.ebird.earlier = {
+            "MX": {"native": None, "escapee": "X"},
+            "US": {"junglefowl": "N"},
+        }
+        self.update()
+        self.assertEqual(self.birds_in("na"), {"native", "junglefowl"})
 
     def test_hidden_bird_of_central_america_is_in_north_america_despite_escapees(self):
         make_bird("amazon")

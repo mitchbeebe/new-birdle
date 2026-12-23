@@ -18,6 +18,39 @@
     font-size: medium;
 }
 
+/* Maps are wide, so on phones shrink the height too rather than leave a gap */
+.carousel-inner .map-img {
+    height: auto;
+}
+
+/* As wide as the map above it, however long the text */
+.map-caption {
+    width: 0;
+    min-width: 100%;
+    padding: 5px 10px;
+    font-size: small;
+    line-height: 1.3;
+}
+
+.map-caption small {
+    display: block;
+    font-size: 11px;
+}
+
+.map-caption a {
+    color: inherit;
+}
+
+.map-hidden {
+    display: flex;
+    align-items: center;
+    height: 25vh;
+    width: 37.5vh;
+    max-width: 100%;
+    padding: 1rem;
+    background-color: #eef3f6;
+}
+
 .True {
     background-color: #6a5;
 }

@@ -174,13 +174,13 @@ class UpdateBirdRegionsTests(TestCase):
             "MX": {"native": "P", "escapee": "P"},
             "US": {"native": "X", "junglefowl": "X"},
         }
-        # Naturalized (N) in a few places isn't enough for a bird that is mostly an escapee
+        # Naturalized (N) in part of the region is enough
         self.ebird.earlier = {
             "MX": {"native": None, "escapee": "X"},
             "US": {"junglefowl": "N"},
         }
         self.update()
-        self.assertEqual(self.birds_in("na"), {"native"})
+        self.assertEqual(self.birds_in("na"), {"native", "junglefowl"})
 
     def test_hidden_bird_of_central_america_is_in_north_america_despite_escapees(self):
         make_bird("amazon")

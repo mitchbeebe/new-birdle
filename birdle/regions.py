@@ -108,7 +108,7 @@ class Ebird:
                     cleared.add(code)
 
         # Those labels are only from each bird's latest sighting, and a native bird's can be
-        # provisional, so look through all its sightings for one with no label, meaning native
+        # provisional, so look through all its sightings for a native or naturalized one
         suspects = species & seen_in.keys() - cleared
         paths = [
             f"data/obs/{place}/recent/{code}?back=30"
@@ -116,7 +116,7 @@ class Ebird:
             for place in sorted(seen_in[code])
         ]
         for answer in self._labels(paths):
-            cleared |= {code for code, label in answer if label is None}
+            cleared |= {code for code, label in answer if label not in ESCAPEE_LABELS}
         return suspects - cleared
 
 

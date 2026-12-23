@@ -1,4 +1,5 @@
 import random
+import uuid
 from typing import TYPE_CHECKING
 from django.db import models
 from django.conf import settings
@@ -133,3 +134,19 @@ class Image(models.Model):
     label = models.CharField(max_length=100)
     photographer = models.CharField(null=True, max_length=256)
     bird = models.ForeignKey(Bird, on_delete=models.CASCADE)
+
+
+class SightingsMap(models.Model):
+    """One bird's eBird sightings for a year, loaded by the load_sightings command."""
+
+    bird = models.OneToOneField(Bird, on_delete=models.CASCADE)
+    # Names the map in its URL, so the URL doesn't give the bird away
+    token = models.UUIDField(unique=True, default=uuid.uuid4, editable=False)
+    year = models.PositiveSmallIntegerField()
+    # Grid squares with sightings, packed by birdle.sightings.pack_cells
+    cells = models.BinaryField()
+    # {region code: {"n": sightings, "place": where most were, "hidden": True if eBird hides some}}
+    regions = models.JSONField()
+
+    def __str__(self):
+        return f"{self.bird} {self.year}"

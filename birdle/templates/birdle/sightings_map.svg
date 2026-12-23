@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {{ width }} {{ height }}" width="{{ width }}0" height="{{ height }}0">
+<defs>
+<path id="land" vector-effect="non-scaling-stroke" d="{{ land }}"/>
+{% for shade in shades %}<path id="s{{ forloop.counter0 }}" vector-effect="non-scaling-stroke" d="{{ shade.path }}"/>
+{% endfor %}<g id="world">
+<use href="#land" fill="#d9dcd6"/>
+{% for shade in shades %}<use href="#s{{ forloop.counter0 }}" fill="{{ shade.color }}"/>
+{% endfor %}<use href="#land" fill="none" stroke="#fff"/>
+</g>
+</defs>
+<rect width="100%" height="100%" fill="#eef3f6"/>
+<g transform="scale({{ view.scale_x|stringformat:'.5f' }} {{ view.scale_y|stringformat:'.5f' }}) scale(.1) translate({{ shift_x }} {{ shift_y }})">
+{% for x in copies %}<use href="#world" x="{{ x }}"/>{% endfor %}
+</g>
+{% if view.inset_x is not None %}
+<svg x="{{ view.inset_x }}" y="{{ view.inset_y }}" width="96" height="48" viewBox="-1800 -840 3600 1420" preserveAspectRatio="none">
+<rect x="-1800" y="-840" width="3600" height="1420" fill="#fff"/>
+<use href="#land" fill="#d9dcd6"/>
+{% for shade in shades %}<use href="#s{{ forloop.counter0 }}" fill="{{ shade.inset_color }}" stroke="{{ shade.inset_color }}"/>
+{% endfor %}<g fill="none" stroke="#c2410c" stroke-width="1.5">
+{% for x in copies %}<rect x="{{ box.x|add:x }}" y="{{ box.y }}" width="{{ box.width }}" height="{{ box.height }}" vector-effect="non-scaling-stroke"/>{% endfor %}
+</g>
+<rect x="-1800" y="-840" width="3600" height="1420" fill="none" stroke="#8a9490" stroke-width="2" vector-effect="non-scaling-stroke"/>
+</svg>
+{% endif %}
+</svg>

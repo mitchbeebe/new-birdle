@@ -1,84 +1,95 @@
-from datetime import datetime
-from django.core.management.base import BaseCommand
-from dotenv import load_dotenv
 import os
-import requests
-from birdle.models import Region, BirdRegion, Bird
+import tempfile
+from datetime import timedelta
+from pathlib import Path
+
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+from django.utils import timezone
+
+from birdle import gbif
+from birdle.models import Bird, BirdRegion, Game, Region
+from birdle.regions import Ebird, EbirdError, Sightings, species_in
+
+REGION_CODES = ["lower48", "na", "ca", "sa", "eu", "af", "as", "aut", "world"]
+MIN_SIGHTINGS = 1_000_000  # a year has over 200 million; far fewer would empty the lists
 
 
 class Command(BaseCommand):
-    help = "Update bird regions based on recent observations on eBird"
+    help = "Update bird regions based on the last year of eBird sightings on GBIF"
+
+    def add_arguments(self, parser):
+        parser.add_argument("--dry-run", action="store_true", help="Show changes, save nothing")
+        parser.add_argument("--file", type=Path, help="Reuse an export instead of making one")
 
     def handle(self, *args, **options):
-        load_dotenv("birdle/.env")
-        api_key = os.getenv("EBIRD_API_KEY")
-        region_codes = ["lower48", "na", "ca", "sa", "eu", "af", "as", "aut"]
+        ebird = Ebird(os.environ["EBIRD_API_KEY"])
+        try:
+            sightings = self.load_sightings(options["file"])
+        except gbif.GbifError as error:
+            raise CommandError(error) from error
+        total = sum(sightings.totals.values())
+        if total < MIN_SIGHTINGS:
+            raise CommandError(f"The export has only {total} sightings, so nothing was changed")
 
-        # Helper function for determining valid observations
-        def is_valid(observation, region_code):
-            # Exclude all exotic (naturalized, provisional, or escapee) species
-            if observation.get("exoticCategory"):
-                return False
-            # Check lat/long of observation for USA Lower 48
-            elif region_code == "lower48":
-                lat = observation.get("lat")
-                lng = observation.get("lng")
-                if lat > 24.5 and lat < 49.5 and lng < -66.5 and lng > -124.5:
-                    return True
-                else:
-                    return False
-            # Otherwise assume it's a valid observation for the region
-            else:
-                return True
+        self.stdout.write(f"{len(sightings.unmatched)} names match no bird:")
+        for name, count in sorted(sightings.unmatched.items(), key=lambda item: -item[1]):
+            self.stdout.write(f"  {name} ({count} sightings)")
 
-        for region_code in region_codes:
-            self.stdout.write(f"Beginning update for {region_code}")
-            start = datetime.now()
-            region = Region.objects.get(code=region_code)
+        failed = []
+        for code in REGION_CODES:
+            try:
+                species = species_in(code, sightings, ebird)
+            except EbirdError as error:
+                self.stderr.write(f"{code} left unchanged: {error}")
+                failed.append(code)
+                continue
+            self.update_region(code, species, options["dry_run"])
+        if failed:
+            raise CommandError(f"Not updated: {', '.join(failed)}")
 
-            # Get the countries that make up our regions
-            countries = requests.get(
-                f"https://api.ebird.org/v2/ref/region/list/country/{region_code}",
-                headers={"X-eBirdApiToken": api_key},
-            ).json()
-            country_code_list = [country.get("code") for country in countries]
+    def load_sightings(self, path):
+        birds = Bird.objects.all()
+        if path:
+            return Sightings(gbif.read_rows(path), birds)
+        year = gbif.latest_year()
+        self.stdout.write(f"Exporting {year} sightings from GBIF, usually 7-10 minutes")
+        sql = f"""
+            SELECT v_scientificname AS species, countrycode, level1gid, COUNT(*) AS n
+            FROM occurrence
+            WHERE datasetkey = '{gbif.EBIRD_DATASET}' AND "year" = {year}
+                AND occurrencestatus = 'DETECTED'
+            GROUP BY v_scientificname, countrycode, level1gid
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            export = gbif.export(sql, Path(folder) / "sightings.zip")
+            return Sightings(gbif.read_rows(export), birds)
 
-            # Observation API accepts up to 10 countries per call, so create chunks of 10
-            chunks = [country_code_list[i : i + 10] for i in range(0, len(country_code_list), 10)]
+    @transaction.atomic
+    def update_region(self, code, species, dry_run):
+        region = Region.objects.get(code=code)
+        new = set(Bird.objects.filter(species_code__in=species).values_list("id", flat=True))
+        # Players must still be able to guess the bird of any game that is open somewhere
+        yesterday = timezone.now().date() - timedelta(days=1)
+        in_play = set(
+            Game.objects.filter(region=region, date__gte=yesterday).values_list(
+                "bird_id", flat=True
+            )
+        )
+        old = set(BirdRegion.objects.filter(region=region).values_list("bird_id", flat=True))
+        added = new - old
+        removed = old - new - in_play
 
-            # Get all currently associated birds with this region
-            old_birds_in_region = Bird.objects.filter(birdregion__region__code=region_code)
-
-            # Get all recently observed species from each chunk of countries
-            species_codes = []
-            for chunk in chunks:
-                country_chunk = ",".join(chunk)
-                self.stdout.write(f"Fetching observations from {country_chunk}")
-
-                observations = requests.get(
-                    f"https://api.ebird.org/v2/data/obs/world/recent?back=30&r={country_chunk}",
-                    headers={"X-eBirdApiToken": api_key},
-                ).json()
-
-                # Add all non-exotic species to our list
-                # "Exotic" defined here https://support.ebird.org/en/support/solutions/articles/48001218430-exotic-and-introduced-species-in-ebird
-                species_codes += [
-                    observation.get("speciesCode")
-                    for observation in observations
-                    if is_valid(observation, region_code)
-                ]
-
-            new_birds_in_region = Bird.objects.filter(species_code__in=species_codes)
-
-            # Remove birds not seen recently
-            birds_to_remove = old_birds_in_region.difference(new_birds_in_region)
-            BirdRegion.objects.filter(region=region, bird__in=birds_to_remove.values("id")).delete()
-
-            # Add birds not already in the region
-            birds_to_add = new_birds_in_region.difference(old_birds_in_region)
-            bulk_birdregions = [BirdRegion(region=region, bird=bird) for bird in birds_to_add]
-            _ = BirdRegion.objects.bulk_create(bulk_birdregions)
-
-            # Log the runtime
-            elapsed = (datetime.now() - start).seconds
-            self.stdout.write(self.style.SUCCESS(f"{region} region updated in {elapsed}s"))
+        self.stdout.write(
+            self.style.SUCCESS(
+                f"{region}: {len(old)} -> {len(old) + len(added) - len(removed)} birds, "
+                f"{len(added)} added, {len(removed)} removed"
+            )
+        )
+        if dry_run:
+            for label, ids in (("Added", added), ("Removed", removed)):
+                names = Bird.objects.filter(id__in=ids).order_by("name")
+                self.stdout.write(f"  {label}: {', '.join(bird.name for bird in names)}")
+            return
+        BirdRegion.objects.filter(region=region, bird_id__in=removed).delete()
+        BirdRegion.objects.bulk_create(BirdRegion(region=region, bird_id=id) for id in added)

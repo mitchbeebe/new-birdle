@@ -8,7 +8,7 @@ The new game features several improvements:
 - 🐦 More birds (10k+)
 - 🌎 Region selection that limits the daily bird, autocomplete suggestions, stats, and copied results to the selected region (this also means up to 8 daily games!)
 - 📸 Multiple photos (often male/female/juvenile, but really whatever photos/labels are available on eBird)
-- 🗺️ Map of habitat distribution
+- 🗺️ Map of recent eBird sightings, zoomed to the region you're playing
 - 📊 Better stats page
 - 📚 Practice page to improve your bird recognition
 

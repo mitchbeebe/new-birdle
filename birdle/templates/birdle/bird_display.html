@@ -5,9 +5,17 @@
     {% for img in imgs %}
       <div class="carousel-item {% if forloop.counter0 == 0 %}active{% endif %}">
         <div class="img-frame">
-          <img src="{{ img.url }}" class="img-fluid d-block bird-img"{% if forloop.counter0 > 0 %} loading="lazy"{% endif %}>
+          {% if img.hidden %}
+          <div class="map-hidden">{{ img.hidden }}</div>
+          {% else %}
+          <img src="{{ img.url }}" class="img-fluid d-block bird-img{% if img.caption %} map-img{% endif %}"{% if img.alt %} alt="{{ img.alt }}"{% endif %}{% if forloop.counter0 > 0 %} loading="lazy"{% endif %}>
+          {% endif %}
           <div class="img-label-wrap">
-            <span class="img-label">{{ img.label }}</span>
+            {% if img.caption %}
+            <span class="img-label map-caption">{{ img.caption }}</span>
+            {% else %}
+            <span class="img-label">{% if img.hidden %}Sightings{% else %}{{ img.label }}{% endif %}</span>
+            {% endif %}
           </div>
         </div>
       </div>

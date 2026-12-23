@@ -167,7 +167,7 @@ function showAlert(guessCount, isWinner, emojis, birdData) {
 }
 
 // Form submission
-function initializeFormSubmission(clippy, popover, birdData) {
+function initializeFormSubmission(clippy, popover) {
   const guessForm = document.getElementById('guess-form');
 
   guessForm.addEventListener('submit', (e) => {
@@ -232,7 +232,7 @@ function initializeFormSubmission(clippy, popover, birdData) {
 
       // Show alert if game over
       if (response.is_winner || response.guess_count == 6) {
-        showAlert(response.guess_count, response.is_winner, response.emojis, birdData);
+        showAlert(response.guess_count, response.is_winner, response.emojis, response.bird);
         disableGameControls(response.is_winner);
       }
     })
@@ -289,5 +289,5 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Set up autocomplete and form submission
   initializeAutocomplete();
-  initializeFormSubmission(clippy, popover, config.bird);
+  initializeFormSubmission(clippy, popover);
 });

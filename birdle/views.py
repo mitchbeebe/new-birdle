@@ -9,6 +9,8 @@ from urllib.parse import quote, unquote, urlparse
 from django.contrib.auth.models import User
 from .models import Bird, Guess, Game, UserGame, Image, BirdRegion, Region
 from .forms import BirdRegionForm
+from . import ebird
+from .sightings import map_image
 from django.core.cache import cache
 from django.db.models import Count, Exists, OuterRef, Q
 from django.http import Http404, HttpResponse, JsonResponse
@@ -20,12 +22,23 @@ from random import choices
 from pandas import date_range
 
 
+def birds_with_photos():
+    """Ids of birds with at least two saved photos, since eBird may refuse to give us new ones."""
+    return (
+        Image.objects.exclude(label="Range")
+        .values("bird")
+        .annotate(photos=Count("id"))
+        .filter(photos__gte=2)
+        .values_list("bird", flat=True)
+    )
+
+
 def random_bird(region_code="world"):
     # Randomly draw a bird from the region provided, excluding birds
     # used in the most recent games for that region so no species repeats
     # until the rest of the pool has cycled through.
     region = Region.objects.get(code=region_code)
-    birdregions = BirdRegion.objects.filter(region=region)
+    birdregions = BirdRegion.objects.filter(region=region, bird__in=birds_with_photos())
     pool_size = birdregions.count()
 
     cooldown = max(pool_size - 1, 0)
@@ -63,10 +76,10 @@ def todays_game(region_code="world", tz=None):
     except Game.DoesNotExist:
         # Randomly select a bird
         bird = random_bird(region_code)
-        imgs = get_bird_images(bird)
+        imgs = get_bird_images(bird, region_code)
 
-        # Create game if at least two images
-        if len(imgs) >= 2:
+        # Create game if at least two images (a hidden bird's map is only a message)
+        if len([img for img in imgs if not is_hidden_map(img)]) >= 2:
             game, _ = Game.objects.update_or_create(
                 date=today, region=region, defaults={"bird": bird}
             )
@@ -106,7 +119,7 @@ def daily_bird(request, region_code=None):
     usergame, _ = UserGame.objects.get_or_create(user=user, game=game)
 
     if request.method == "GET":
-        imgs = get_bird_images(bird=game.bird, game=game)
+        imgs = get_bird_images(game.bird, region_code)
         # Get past guesses
         guesses = Guess.objects.filter(usergame=usergame).order_by("guessed_at")
         # Convert guesses to Birds
@@ -126,7 +139,8 @@ def daily_bird(request, region_code=None):
         context = {
             "game_id": game.id,
             "imgs": imgs,
-            "bird": game.bird,
+            # The page source must not give the answer away
+            "bird": game.bird if usergame.is_winner or usergame.guess_count >= 6 else None,
             "is_winner": usergame.is_winner,
             "correct_taxonomy": correct_taxonomy,
             "guesses": [{**b.info(), "correctness": b.compare(game.bird)} for b in bird_guesses],
@@ -186,6 +200,8 @@ def daily_bird(request, region_code=None):
             },
             "hint": get_hint_data(guess_count, game.bird, usergame.is_winner),
         }
+        if usergame.is_winner or guess_count >= 6:
+            context["bird"] = {"name": game.bird.name, "url": game.bird.url}
         return JsonResponse(context)
 
 
@@ -324,9 +340,11 @@ def practice(request, **kwargs):
                     birdregions = birdregions.filter(bird__family=decoded_family)
                 birds = [x.bird for x in birdregions]
 
-            birds_choices = choices(birds, k=4)
-            bird = choices(birds_choices, k=1)[0]
-            imgs = get_bird_images(bird=bird)
+            with_photos = set(birds_with_photos())
+            bird = choices([b for b in birds if b.pk in with_photos] or birds, k=1)[0]
+            birds_choices = [bird, *choices(birds, k=3)]
+            region_code = Region.objects.filter(name=decoded_region).values_list("code", flat=True)
+            imgs = get_bird_images(bird, region_code.first() or "world")
             options = list(set([bird.name for bird in birds_choices]))
             data.update({"imgs": imgs, "options": options, "answer": bird})
             form = BirdRegionForm(initial={"region": decoded_region, "family": decoded_family})
@@ -343,10 +361,18 @@ def practice(request, **kwargs):
             return render(request, "birdle/practice.html", {"form": form})
 
 
-def get_bird_images(bird, game=None):
-    images = Image.objects.filter(bird=bird).order_by("id")
+def is_hidden_map(img):
+    return isinstance(img, dict) and "hidden" in img
 
-    if images.count() > 1:
+
+def get_bird_images(bird, region_code="world"):
+    images = list(Image.objects.filter(bird=bird).order_by("id"))
+    sightings_map = map_image(bird, region_code)
+    if sightings_map:
+        # Replaces the range map saved from Birds of the World; birds without data keep theirs
+        images = [img for img in images if img.label != "Range"] + [sightings_map]
+
+    if len(images) > 1:
         return images
     else:
         # Open session to try three requests three times
@@ -375,28 +401,17 @@ def get_bird_images(bird, game=None):
         # Zip everything together
         img_list = list(zip(labels, urls, photographer))
 
-        # Get the range, if it exists
-        range_req = requests.get(
-            f"https://birdsoftheworld.org/bow/species/{bird.species_code}/cur/introduction"
-        )
-        range_soup = BeautifulSoup(range_req.content, "html.parser")
-        try:
-            range_url = range_soup.find_all("figure", class_="Figure")[0].find("a")[
-                "data-asset-src"
-            ]
-        except IndexError:
-            HttpResponse("Range not found", status=400)
-        else:
-            img_list.append(("Range", range_url, None))
-
         imgs = []
         for label, url, photographer in img_list:
             img, _ = Image.objects.update_or_create(
-                url=url, label=label, photographer=photographer, bird=bird
+                url=url,
+                label=ebird.strip_bird_name(label, bird),
+                photographer=ebird.strip_bird_name(photographer, bird),
+                bird=bird,
             )
             imgs.append(img)
 
-        return imgs
+        return imgs + [sightings_map] if sightings_map else imgs
 
 
 def bird_autocomplete(request):

@@ -168,10 +168,17 @@ class UpdateBirdRegionsTests(TestCase):
         self.assertEqual(self.birds_in("na"), {"common", "everywhere", "in-us"})
 
     def test_native_bird_whose_latest_sighting_is_provisional_is_in(self):
-        for code in ("native", "escapee"):
+        for code in ("native", "escapee", "junglefowl"):
             self.see(make_bird(code), 50, ["na"])
-        self.ebird.labels = {"MX": {"native": "P", "escapee": "P"}, "US": {"native": "X"}}
-        self.ebird.earlier = {"MX": {"native": None, "escapee": "X"}}
+        self.ebird.labels = {
+            "MX": {"native": "P", "escapee": "P"},
+            "US": {"native": "X", "junglefowl": "X"},
+        }
+        # Naturalized (N) in a few places isn't enough for a bird that is mostly an escapee
+        self.ebird.earlier = {
+            "MX": {"native": None, "escapee": "X"},
+            "US": {"junglefowl": "N"},
+        }
         self.update()
         self.assertEqual(self.birds_in("na"), {"native"})
 

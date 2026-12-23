@@ -94,7 +94,7 @@ class Ebird:
         )
 
     def escapees(self, places: set[str], species: set[str]) -> set[str]:
-        """Which of the species were seen in the last 30 days only as escapees or provisional."""
+        """Which of the species eBird currently labels only as escapees or provisional."""
         # One place per request: combined requests return a single label per species
         ordered = sorted(places)
         seen_in = defaultdict(set)
@@ -108,7 +108,7 @@ class Ebird:
                     cleared.add(code)
 
         # Those labels are only from each bird's latest sighting, and a native bird's can be
-        # provisional, so look at all its sightings before calling it an escapee
+        # provisional, so look through all its sightings for one with no label, meaning native
         suspects = species & seen_in.keys() - cleared
         paths = [
             f"data/obs/{place}/recent/{code}?back=30"
@@ -116,7 +116,7 @@ class Ebird:
             for place in sorted(seen_in[code])
         ]
         for answer in self._labels(paths):
-            cleared |= {code for code, label in answer if label not in ESCAPEE_LABELS}
+            cleared |= {code for code, label in answer if label is None}
         return suspects - cleared
 
 

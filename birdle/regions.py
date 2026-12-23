@@ -44,7 +44,7 @@ class Ebird:
 
     def _get(self, path: str) -> list:
         # eBird allows 500 requests an hour, then about one every 7 seconds. Updating every region
-        # takes around 600, so expect to be told to wait.
+        # takes nearly that many, so we may be told to wait.
         problem = ""
         wait = 0
         for attempt in range(EBIRD_ATTEMPTS):
@@ -208,6 +208,14 @@ def _hidden_birds(region: str, sightings: Sightings, ebird: Ebird) -> set[str]:
     }
 
 
+def _escapees(region: str, ebird: Ebird) -> set[str]:
+    if region == "world":
+        return set()  # an escaped bird still lives wild somewhere
+    if region == "lower48":
+        return ebird.escapees(_lower48_states(ebird))
+    return ebird.escapees(ebird.places("country", region))
+
+
 def species_in(region: str, sightings: Sightings, ebird: Ebird) -> set[str]:
     """Codes of the species that belong in a region. Raises EbirdError if eBird fails."""
     species = {
@@ -215,7 +223,10 @@ def species_in(region: str, sightings: Sightings, ebird: Ebird) -> set[str]:
         for code, counts in _counts_in(region, sightings, ebird).items()
         if sightings.belongs(counts)
     }
-    for part in ("na", "lower48", "ca") if region == "na" else (region,):
-        species |= _hidden_birds(part, sightings, ebird)
-    labeled_in = _lower48_states(ebird) if region == "lower48" else ebird.places("country", region)
-    return species - ebird.escapees(labeled_in)
+    species |= _hidden_birds(region, sightings, ebird)
+    species -= _escapees(region, ebird)
+    if region == "na":
+        # Hidden birds that belong in part of North America belong in all of it
+        for part in ("lower48", "ca"):
+            species |= _hidden_birds(part, sightings, ebird) - _escapees(part, ebird)
+    return species

@@ -176,6 +176,22 @@ class UpdateBirdRegionsTests(TestCase):
         # North America includes the lower 48's hidden birds
         self.assertEqual(self.birds_in("na"), {"common", "everywhere", "in-us"})
 
+    def test_hidden_bird_of_central_america_is_in_north_america_despite_escapees(self):
+        make_bird("amazon")
+        regions.HIDDEN["amazon"] = None
+        self.ebird.lists = {"BZ": ["amazon"]}
+        self.ebird.labels = {"US": {"amazon": "X"}}
+        self.update()
+        self.assertEqual(self.birds_in("ca"), {"amazon"})
+        self.assertEqual(self.birds_in("na"), {"amazon"})
+
+    def test_escapees_count_for_the_world(self):
+        self.see(make_bird("escapee"), 50, "MEX.1_1", "MX")
+        self.ebird.labels = {"MX": {"escapee": "X"}}
+        self.update()
+        self.assertEqual(self.birds_in("na"), set())
+        self.assertEqual(self.birds_in("world"), {"escapee"})
+
     def test_hidden_bird_on_the_world_list_is_in_world(self):
         make_bird("hidden")
         make_bird("unlisted")
@@ -204,7 +220,7 @@ class UpdateBirdRegionsTests(TestCase):
         self.see(new, 50)
         self.see(new, 50, "BLZ.1_1", "BZ")
         self.ebird.broken = "data/obs/BZ/"
-        with self.assertRaisesMessage(CommandError, "na, ca, world"):
+        with self.assertRaisesMessage(CommandError, "Not updated: na, ca"):
             self.update()
         self.assertEqual(self.birds_in("ca"), {"old"})
         self.assertEqual(self.birds_in("lower48"), {"new"})

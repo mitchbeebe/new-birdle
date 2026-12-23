@@ -120,6 +120,30 @@ class SyncTaxonomyTests(TestCase):
         self.assertEqual(Bird.objects.count(), 1)
         self.assertIn("1 renamed, 1 re-keyed", out)
 
+    def test_american_half_of_a_known_split_inherits_the_old_bird(self):
+        Bird.objects.filter(pk=self.bird.pk).update(
+            species_code="yelwar", name="Yellow Warbler", scientific_name="Setophaga petechia"
+        )
+        mangrove = dict(
+            self.row,
+            speciesCode="manwar1",
+            comName="Mangrove Yellow Warbler",
+            sciName="Setophaga petechia",
+        )
+        northern = dict(
+            self.row,
+            speciesCode="yelwar1",
+            comName="Northern Yellow Warbler",
+            sciName="Setophaga aestiva",
+        )
+        self.run_sync([mangrove, northern])
+        self.bird.refresh_from_db()
+        self.assertEqual(
+            (self.bird.species_code, self.bird.name, self.bird.scientific_name),
+            ("yelwar1", "Northern Yellow Warbler", "Setophaga aestiva"),
+        )
+        self.assertNotEqual(Bird.objects.get(species_code="manwar1").pk, self.bird.pk)
+
     def test_creates_new_and_reports_missing(self):
         new = dict(self.row, speciesCode="newbird1", comName="New Bird", sciName="Novus avis")
         out = self.run_sync([new])

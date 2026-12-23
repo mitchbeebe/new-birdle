@@ -12,6 +12,7 @@ from django.db import transaction
 
 from birdle.gbif import EBIRD_DATASET, export, latest_year, read_rows
 from birdle.models import Bird, SightingsMap
+from birdle.regions import match_names
 from birdle.sightings import COUNTRIES, DATA, REGION_BITS, cell_index, pack_cells, regions_of
 
 SQL = """SELECT v_scientificname AS species, countrycode, level1gid,
@@ -59,7 +60,10 @@ class Command(BaseCommand):
                 self.load(export(sql, Path(folder) / "sightings.zip"), year)
 
     def load(self, path, year):
-        birds = {name.lower(): id for id, name in Bird.objects.values_list("id", "scientific_name")}
+        all_birds = list(Bird.objects.all())
+        ids = {bird.species_code: bird.pk for bird in all_birds}
+        names = {row["species"] for row in read_rows(path)}
+        birds = {name: ids[code] for name, code in match_names(names, all_birds).items()}
         # Per bird: {cell: sightings << 8 | region mask}, sightings by state and by region
         cells = defaultdict(dict)
         states = defaultdict(Counter)
@@ -69,7 +73,7 @@ class Command(BaseCommand):
             if row["year"] != str(year):
                 continue
             count = int(row["n"])
-            bird = birds.get(row["species"].lower())
+            bird = birds.get(row["species"])
             if bird is None:
                 unmatched[row["species"]] += count
                 continue

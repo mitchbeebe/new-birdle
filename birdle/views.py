@@ -25,9 +25,17 @@ from pandas import date_range
 def random_bird(region_code="world"):
     # Randomly draw a bird from the region provided, excluding birds
     # used in the most recent games for that region so no species repeats
-    # until the rest of the pool has cycled through.
+    # until the rest of the pool has cycled through. Only birds with at least two
+    # saved photos qualify, since eBird may refuse to give us new ones.
     region = Region.objects.get(code=region_code)
-    birdregions = BirdRegion.objects.filter(region=region)
+    with_photos = (
+        Image.objects.exclude(label="Range")
+        .values("bird")
+        .annotate(photos=Count("id"))
+        .filter(photos__gte=2)
+        .values("bird")
+    )
+    birdregions = BirdRegion.objects.filter(region=region, bird__in=with_photos)
     pool_size = birdregions.count()
 
     cooldown = max(pool_size - 1, 0)

@@ -175,11 +175,6 @@ class GameTests(TestCase):
         self.assertIn("caption", images[-1])
         self.assertEqual(Image.objects.filter(label="Range").count(), 1)
 
-    def test_one_photo_and_a_map_make_a_game(self):
-        Image.objects.filter(url__endswith="1.jpg").delete()
-        add_map(self.bird)
-        self.assertEqual(todays_game("lower48").bird, self.bird)
-
     def test_one_photo_and_a_hidden_map_do_not(self):
         Image.objects.filter(url__endswith="1.jpg").delete()
         add_map(self.bird, [], {"lower48": {"n": 0, "hidden": True}})
@@ -275,6 +270,14 @@ class LoadTests(TestCase):
         cells = {cell[:2]: cell[2:] for cell in unpack_cells(sightings.cells)}
         self.assertEqual(cells[(-99, 30)], (1, REGION_BITS["lower48"] | REGION_BITS["na"]))
         self.assertEqual(len(cells), 3)
+
+    def test_load_finds_birds_that_changed_genus(self):
+        self.bird.genus = "Secretus"
+        self.bird.scientific_name = "Secretus warblerus"
+        self.bird.save()
+        Bird.objects.filter(pk=self.owl.pk).update(genus="Oldus", scientific_name="Oldus alius")
+        self.load(("Oldus warblera", "US", "USA.44_1", 20, -66, 2025, 7))
+        self.assertEqual(SightingsMap.objects.get(bird=self.bird).regions["world"]["n"], 7)
 
     def test_hidden_bird_gets_a_row_without_sightings(self):
         self.load(("Secretus warblerus", "US", "USA.44_1", 20, -66, 2025, 7))

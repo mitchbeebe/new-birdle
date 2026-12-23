@@ -2,12 +2,12 @@ from datetime import date, timedelta
 
 from django.test import TestCase
 
-from .models import Bird, BirdRegion, Game, Region
+from .models import Bird, BirdRegion, Game, Image, Region
 from .views import random_bird
 
 
-def make_bird(species_code):
-    return Bird.objects.create(
+def make_bird(species_code, photos=2):
+    bird = Bird.objects.create(
         species_code=species_code,
         name=species_code,
         scientific_name=species_code,
@@ -16,6 +16,9 @@ def make_bird(species_code):
         genus="genus",
         url="https://example.com",
     )
+    for i in range(photos):
+        Image.objects.create(bird=bird, label=f"Version {i}", url="https://example.com")
+    return bird
 
 
 class RandomBirdTests(TestCase):
@@ -41,6 +44,16 @@ class RandomBirdTests(TestCase):
 
         drawn_ids = {random_bird(self.region.code).id for _ in range(30)}
         self.assertEqual(drawn_ids, {bird.id for bird in birds})
+
+    def test_birds_without_two_saved_photos_are_never_drawn(self):
+        ready, one_photo = make_bird("ready"), make_bird("one-photo", photos=1)
+        Image.objects.create(bird=one_photo, label="Range", url="https://example.com")
+        for bird in (ready, one_photo, make_bird("no-photos", photos=0)):
+            BirdRegion.objects.create(bird=bird, region=self.region)
+        # Even right after its own game, the only bird with photos is drawn again
+        Game.objects.create(date=date.today(), bird=ready, region=self.region)
+
+        self.assertEqual({random_bird(self.region.code).id for _ in range(20)}, {ready.id})
 
     def test_full_cycle_before_repeat(self):
         n = 8

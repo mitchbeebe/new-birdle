@@ -4,6 +4,10 @@ from django.db import transaction
 from birdle import ebird
 from birdle.models import Bird, Image
 
+# When a species is split, its games and photos normally follow its scientific name. For these,
+# most players knew the American bird, so that one inherits them: {new code: old code}
+SUCCESSORS = {"yelwar1": "yelwar", "amhgul1": "hergul", "whimbr3": "whimbr"}
+
 
 class Command(BaseCommand):
     help = "Sync bird names and taxonomy from the current eBird taxonomy"
@@ -25,13 +29,19 @@ class Command(BaseCommand):
         # Splits and lumps can give a species a new code while keeping its name;
         # re-key those birds rather than creating a twin with the same name.
         retired = {code: bird for code, bird in birds.items() if code not in taxonomy}
-        retired_by_name = {bird.name: bird for bird in retired.values()}
-        retired_by_sci = {bird.scientific_name: bird for bird in retired.values()}
+        chosen = {new: retired[old] for new, old in SUCCESSORS.items() if old in retired}
+        others = [bird for code, bird in retired.items() if code not in SUCCESSORS.values()]
+        retired_by_name = {bird.name: bird for bird in others}
+        retired_by_sci = {bird.scientific_name: bird for bird in others}
 
         renamed = created = rekeyed = 0
         with transaction.atomic():
             for code, row in taxonomy.items():
-                match = retired_by_name.get(row["comName"]) or retired_by_sci.get(row["sciName"])
+                match = (
+                    chosen.get(code)
+                    or retired_by_name.get(row["comName"])
+                    or retired_by_sci.get(row["sciName"])
+                )
                 if code not in birds and match is not None and match.species_code in retired:
                     bird = match
                     self.stdout.write(f"{bird.name}: {bird.species_code} -> {code}")

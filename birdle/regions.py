@@ -1,8 +1,9 @@
 """Which birds belong in each region, from one year of eBird sightings.
 
 A bird is in if, in some state or province, it was at least 1 in every 10,000 sightings
-(and at least 10 sightings), or if it had 5+ sightings in each of 5+ states. Birds whose
-sightings eBird hides are judged on eBird's all-time lists instead, and escapees are out.
+(at least 10 sightings, and 100 is always enough), or if it had 5+ sightings in each of 5+
+states. Birds whose sightings eBird hides are judged on eBird's all-time lists instead, and
+escapees are out.
 """
 
 import json
@@ -152,7 +153,10 @@ class Sightings:
 
     def belongs(self, counts: Counts) -> bool:
         return (
-            any(count >= max(10, self.totals[unit] / 10_000) for unit, count in counts.items())
+            any(
+                count >= min(100, max(10, self.totals[unit] / 10_000))
+                for unit, count in counts.items()
+            )
             or sum(count >= 5 for count in counts.values()) >= 5
         )
 

@@ -108,11 +108,18 @@ class UpdateBirdRegionsTests(TestCase):
 
     def test_one_in_ten_thousand_in_a_state(self):
         common, enough, too_few = make_bird("common"), make_bird("enough"), make_bird("few")
-        self.see(common, 999_961)
-        self.see(enough, 101)
-        self.see(too_few, 99)
+        self.see(common, 499_900)
+        self.see(enough, 51)
+        self.see(too_few, 49)
         self.update()
         self.assertEqual(self.birds_in("lower48"), {"common", "enough"})
+
+    def test_a_hundred_sightings_are_enough_in_a_busy_state(self):
+        self.see(make_bird("common"), 5_000_000)
+        self.see(make_bird("hundred"), 100)
+        self.see(make_bird("ninety-nine"), 99)
+        self.update()
+        self.assertEqual(self.birds_in("lower48"), {"common", "hundred"})
 
     def test_at_least_ten_sightings_in_a_quiet_state(self):
         self.see(make_bird("ten"), 10)

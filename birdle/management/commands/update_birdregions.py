@@ -1,13 +1,10 @@
 import os
-import tempfile
 from datetime import timedelta
-from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from birdle import gbif
 from birdle.models import Bird, BirdRegion, Game, Region
 from birdle.regions import Ebird, EbirdError, Sightings, species_in
 
@@ -16,25 +13,19 @@ MIN_SIGHTINGS = 1_000_000  # a year has over 200 million; far fewer would empty 
 
 
 class Command(BaseCommand):
-    help = "Update bird regions based on the last year of eBird sightings on GBIF"
+    help = "Update bird regions from the sightings saved by load_sightings"
 
     def add_arguments(self, parser):
         parser.add_argument("--dry-run", action="store_true", help="Show changes, save nothing")
-        parser.add_argument("--file", type=Path, help="Reuse an export instead of making one")
 
     def handle(self, *args, **options):
         ebird = Ebird(os.environ["EBIRD_API_KEY"])
-        try:
-            sightings = self.load_sightings(options["file"])
-        except gbif.GbifError as error:
-            raise CommandError(error) from error
-        total = sum(sightings.totals.values())
+        sightings = Sightings()
+        total = sightings.totals.get("world", 0)
         if total < MIN_SIGHTINGS:
-            raise CommandError(f"The export has only {total} sightings, so nothing was changed")
-
-        self.stdout.write(f"{len(sightings.unmatched)} names match no bird:")
-        for name, count in sorted(sightings.unmatched.items(), key=lambda item: -item[1]):
-            self.stdout.write(f"  {name} ({count} sightings)")
+            raise CommandError(
+                f"Nothing changed: only {total} sightings are saved. Run load_sightings first"
+            )
 
         failed = []
         for code in REGION_CODES:
@@ -47,23 +38,6 @@ class Command(BaseCommand):
             self.update_region(code, species, options["dry_run"])
         if failed:
             raise CommandError(f"Not updated: {', '.join(failed)}")
-
-    def load_sightings(self, path):
-        birds = Bird.objects.all()
-        if path:
-            return Sightings(gbif.read_rows(path), birds)
-        year = gbif.latest_year()
-        self.stdout.write(f"Exporting {year} sightings from GBIF, usually 7-10 minutes")
-        sql = f"""
-            SELECT v_scientificname AS species, countrycode, level1gid, COUNT(*) AS n
-            FROM occurrence
-            WHERE datasetkey = '{gbif.EBIRD_DATASET}' AND "year" = {year}
-                AND occurrencestatus = 'DETECTED'
-            GROUP BY v_scientificname, countrycode, level1gid
-        """
-        with tempfile.TemporaryDirectory() as folder:
-            export = gbif.export(sql, Path(folder) / "sightings.zip")
-            return Sightings(gbif.read_rows(export), birds)
 
     @transaction.atomic
     def update_region(self, code, species, dry_run):

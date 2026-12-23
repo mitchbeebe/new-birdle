@@ -12,7 +12,8 @@ from django.utils import timezone
 
 from . import gbif, regions
 from .management.commands.update_birdregions import REGION_CODES
-from .models import Bird, BirdRegion, Game, Region
+from .models import Bird, BirdRegion, Game, Region, SightingsMap
+from .sightings import REGION_BITS, pack_cells
 
 COMMAND = "birdle.management.commands.update_birdregions"
 
@@ -38,7 +39,7 @@ def write_export(folder, rows, header="species\tcountrycode\tlevel1gid\tn"):
 
 
 class FakeEbird:
-    """Stands in for requests.get. Countries: US and MX in na, BZ in ca, AU in aut."""
+    """Stands in for requests.get."""
 
     def __init__(self):
         self.labels = {}  # place -> {species: exoticCategory}
@@ -52,16 +53,7 @@ class FakeEbird:
         return Mock(ok=True, json=lambda: self.answer(path))
 
     def answer(self, path):
-        countries = {
-            "na": ["US", "MX", "BZ"],
-            "ca": ["BZ"],
-            "aut": ["AU"],
-            "world": ["US", "MX", "BZ", "AU"],
-            "lower48": ["US"],
-        }
         parts = path.split("/")
-        if path.startswith("ref/region/list/country/"):
-            return [{"code": code} for code in countries.get(parts[-1], ["ZZ"])]
         if path.startswith("ref/region/list/subnational1/"):
             states = {"US": ["AK", "HI", "TX", "NY", "CA", "FL"], "AU": ["NSW", "VIC"]}
             return [{"code": f"{parts[-1]}-{state}"} for state in states[parts[-1]]]
@@ -76,7 +68,6 @@ class FakeEbird:
 class UpdateBirdRegionsTests(TestCase):
     def setUp(self):
         self.ebird = FakeEbird()
-        self.rows = []
         for code in REGION_CODES:
             Region.objects.get_or_create(code=code, defaults={"name": code})
         for patcher in (
@@ -89,14 +80,18 @@ class UpdateBirdRegionsTests(TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def see(self, bird, count, state="USA.44_1", country="US"):
-        self.rows.append((bird.scientific_name, country, state, str(count)))
+    def see(self, bird, count, regions=("lower48", "na"), squares=1, world=None):
+        mask = sum(REGION_BITS[region] for region in regions)
+        SightingsMap.objects.create(
+            bird=bird,
+            year=2025,
+            cells=pack_cells((index, 1, mask) for index in range(squares)),
+            regions={region: {"n": count} for region in regions} | {"world": {"n": world or count}},
+        )
 
     def update(self, *args):
         output = StringIO()
-        with tempfile.TemporaryDirectory() as folder:
-            path = write_export(folder, self.rows)
-            call_command("update_birdregions", *args, file=path, stdout=output, stderr=StringIO())
+        call_command("update_birdregions", *args, stdout=output, stderr=StringIO())
         return output.getvalue()
 
     def birds_in(self, region):
@@ -106,51 +101,35 @@ class UpdateBirdRegionsTests(TestCase):
             )
         )
 
-    def test_one_in_ten_thousand_in_a_state(self):
-        common, enough, too_few = make_bird("common"), make_bird("enough"), make_bird("few")
-        self.see(common, 499_900)
-        self.see(enough, 51)
-        self.see(too_few, 49)
+    def test_common_birds(self):
+        for code, count in (("common", 1_999_961), ("enough", 21), ("few", 18)):
+            self.see(make_bird(code), count, world=1_000_000_000)
         self.update()
         self.assertEqual(self.birds_in("lower48"), {"common", "enough"})
 
-    def test_a_hundred_sightings_are_enough_in_a_busy_state(self):
-        self.see(make_bird("common"), 5_000_000)
-        self.see(make_bird("hundred"), 100)
-        self.see(make_bird("ninety-nine"), 99)
-        self.update()
-        self.assertEqual(self.birds_in("lower48"), {"common", "hundred"})
-
-    def test_at_least_ten_sightings_in_a_quiet_state(self):
-        self.see(make_bird("ten"), 10)
+    def test_birds_at_home_have_a_tenth_of_their_sightings_there(self):
+        self.see(make_bird("common"), 10_000_000)
+        self.see(make_bird("home"), 10, world=100)
+        self.see(make_bird("stray"), 10, world=101)
         self.see(make_bird("nine"), 9)
         self.update()
-        self.assertEqual(self.birds_in("lower48"), {"ten"})
+        self.assertEqual(self.birds_in("lower48"), {"common", "home"})
 
-    def test_five_sightings_in_five_states(self):
-        five, four, thin = make_bird("five"), make_bird("four"), make_bird("thin")
-        for state in range(20, 25):
-            self.see(five, 5, f"USA.{state}_1")
-            self.see(four, 5 if state < 24 else 4, f"USA.{state}_1")
-        self.see(thin, 9)
+    def test_widespread_birds(self):
+        self.see(make_bird("common"), 10_000_000)
+        self.see(make_bird("wide"), 20, squares=15, world=1000)
+        self.see(make_bird("narrow"), 20, squares=14, world=1000)
+        self.see(make_bird("wide-stray"), 20, squares=15, world=1001)
         self.update()
-        self.assertEqual(self.birds_in("lower48"), {"five"})
+        self.assertEqual(self.birds_in("lower48"), {"common", "wide"})
 
-    def test_lower48_leaves_out_other_us_places(self):
-        for i, state in enumerate(["USA.2_1", "USA.12_1", "UMI.6_1", ""]):
-            self.see(make_bird(f"elsewhere-{i}"), 100, state)
+    def test_north_america_includes_its_parts(self):
+        self.see(make_bird("common"), 10_000_000, regions=["na"])
+        self.see(make_bird("belize"), 20, regions=["ca", "na"], world=1000)
+        self.see(make_bird("us"), 20, regions=["lower48", "na"], world=1000)
         self.update()
-        self.assertEqual(self.birds_in("lower48"), set())
-        self.assertEqual(len(self.birds_in("na")), 4)
-
-    def test_regions_use_their_own_countries_and_world_uses_all(self):
-        self.see(make_bird("us"), 50)
-        self.see(make_bird("belize"), 50, "BLZ.1_1", "BZ")
-        self.see(make_bird("at-sea"), 50, "", "XZ")
-        self.update()
-        self.assertEqual(self.birds_in("na"), {"us", "belize"})
         self.assertEqual(self.birds_in("ca"), {"belize"})
-        self.assertEqual(self.birds_in("world"), {"us", "belize", "at-sea"})
+        self.assertEqual(self.birds_in("na"), {"common", "belize", "us"})
 
     def test_escapees_are_out_unless_some_label_disagrees(self):
         for code in ("escapee", "provisional", "natural", "mixed", "unlabeled"):
@@ -177,7 +156,7 @@ class UpdateBirdRegionsTests(TestCase):
         }
         # 50 published sightings are enough to judge a bird by the usual rule, which it fails
         self.see(make_bird("common"), 10_000_000)
-        self.see(birds["seen"], 50)
+        self.see(birds["seen"], 50, world=1000)
         self.update()
         self.assertEqual(self.birds_in("lower48"), {"common", "everywhere", "in-us"})
         # North America includes the lower 48's hidden birds
@@ -186,14 +165,14 @@ class UpdateBirdRegionsTests(TestCase):
     def test_hidden_bird_of_central_america_is_in_north_america_despite_escapees(self):
         make_bird("amazon")
         regions.HIDDEN["amazon"] = None
-        self.ebird.lists = {"BZ": ["amazon"]}
+        self.ebird.lists = {"BZ": ["amazon"], "CR": ["amazon"]}  # two of the seven countries
         self.ebird.labels = {"US": {"amazon": "X"}}
         self.update()
         self.assertEqual(self.birds_in("ca"), {"amazon"})
         self.assertEqual(self.birds_in("na"), {"amazon"})
 
     def test_escapees_count_for_the_world(self):
-        self.see(make_bird("escapee"), 50, "MEX.1_1", "MX")
+        self.see(make_bird("escapee"), 50, ["na"])
         self.ebird.labels = {"MX": {"escapee": "X"}}
         self.update()
         self.assertEqual(self.birds_in("na"), set())
@@ -224,8 +203,7 @@ class UpdateBirdRegionsTests(TestCase):
         old, new = make_bird("old"), make_bird("new")
         for code in ("ca", "lower48"):
             BirdRegion.objects.create(bird=old, region=Region.objects.get(code=code))
-        self.see(new, 50)
-        self.see(new, 50, "BLZ.1_1", "BZ")
+        self.see(new, 50, ["lower48", "ca", "na"])
         self.ebird.broken = "data/obs/BZ/"
         with self.assertRaisesMessage(CommandError, "Not updated: na, ca"):
             self.update()
@@ -243,7 +221,7 @@ class UpdateBirdRegionsTests(TestCase):
         self.assertIn("Added: new", output)
         self.assertIn("Removed: old", output)
 
-    def test_too_small_an_export_changes_nothing(self):
+    def test_too_few_sightings_change_nothing(self):
         BirdRegion.objects.create(bird=make_bird("old"), region=Region.objects.get(code="lower48"))
         with patch(f"{COMMAND}.MIN_SIGHTINGS", 1), self.assertRaises(CommandError):
             self.update()
@@ -281,13 +259,13 @@ class EbirdTests(SimpleTestCase):
     def test_retries_rate_limits(self):
         answers = [
             Mock(ok=False, status_code=429, headers={"Retry-After": "40"}),
-            Mock(ok=True, json=lambda: [{"code": "US"}]),
+            Mock(ok=True, json=lambda: [{"code": "US-TX"}]),
         ]
         with (
             patch("birdle.regions.requests.get", side_effect=answers),
             patch("birdle.regions.time.sleep") as sleep,
         ):
-            self.assertEqual(regions.Ebird("key").places("country", "na"), {"US"})
+            self.assertEqual(regions.Ebird("key").states("US"), {"US-TX"})
         sleep.assert_called_with(40)
 
 

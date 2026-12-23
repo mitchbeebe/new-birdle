@@ -1,9 +1,8 @@
-"""Which birds belong in each region, from one year of eBird sightings.
+"""Which birds belong in each region, from the year of eBird sightings behind the maps.
 
-A bird is in if, in some state or province, it was at least 1 in every 10,000 sightings
-(at least 10 sightings, and 100 is always enough), or if it had 5+ sightings in each of 5+
-states. Birds whose sightings eBird hides are judged on eBird's all-time lists instead, and
-escapees are out.
+A bird is in if it is common there, if much of its world range is there, or if it is spread
+widely there. Birds whose sightings eBird hides are judged on eBird's all-time lists instead,
+and escapees are out.
 """
 
 import json
@@ -16,16 +15,20 @@ from pathlib import Path
 
 import requests
 
-from .models import Bird
-
-type Unit = tuple[str, str]  # country code, GADM state id (blank for offshore birds)
-type Counts = dict[Unit, int]
+from .models import Bird, SightingsMap
+from .sightings import COUNTRIES, REGION_BITS, unpack_cells
 
 # Species whose sightings eBird hides: None means everywhere, otherwise a list of countries
 HIDDEN: dict[str, list[str] | None] = json.loads(
     (Path(__file__).parent / "data" / "hidden_species.json").read_text()
 )["species"]
 HIDDEN_MAX_SIGHTINGS = 50
+
+COMMON_ONE_IN = 100_000  # of all the region's bird sightings
+HOME_SHARE = 0.1  # of the bird's sightings worldwide
+WIDESPREAD_SQUARES = 15  # squares of the map's grid
+WIDESPREAD_SHARE = 0.02
+MIN_SIGHTINGS = 10
 
 EBIRD_API = "https://api.ebird.org/v2/"
 EBIRD_ATTEMPTS = 20
@@ -72,13 +75,13 @@ class Ebird:
                 self.answers[path] = answer
         return [self.answers[path] for path in paths]
 
-    def places(self, kind: str, parent: str) -> set[str]:
-        """Codes of the countries or states (subnational1) in a region."""
+    def states(self, country: str) -> set[str]:
+        """eBird's codes for a country's states or provinces."""
         [codes] = self._get_all(
-            [f"ref/region/list/{kind}/{parent}"], lambda rows: {row["code"] for row in rows}
+            [f"ref/region/list/subnational1/{country}"], lambda rows: {row["code"] for row in rows}
         )
         if not codes:
-            raise EbirdError(f"eBird lists no {kind} places in {parent}")
+            raise EbirdError(f"eBird lists no states in {country}")
         return codes
 
     def species_lists(self, places: set[str]) -> list[set[str]]:
@@ -132,82 +135,59 @@ def match_names(names: Iterable[str], birds: Iterable[Bird]) -> dict[str, str]:
 
 
 class Sightings:
-    """One year of sightings: per species and unit, and in total per unit."""
+    """Each region's sightings and map squares per species, from the stored maps."""
 
-    def __init__(self, rows: Iterable[dict[str, str]], birds: Iterable[Bird]):
-        self.totals: Counter[Unit] = Counter()
-        by_name: dict[str, Counts] = defaultdict(dict)
-        for row in rows:
-            unit = (row["countrycode"], row["level1gid"])
-            count = int(row["n"])
-            self.totals[unit] += count
-            by_name[row["species"]][unit] = by_name[row["species"]].get(unit, 0) + count
+    def __init__(self):
+        self.counts: dict[str, dict[str, int]] = defaultdict(dict)
+        self.squares: dict[str, Counter[str]] = defaultdict(Counter)
+        maps = SightingsMap.objects.values_list("bird__species_code", "regions", "cells")
+        for species, regions, cells in maps:
+            for region, info in regions.items():
+                self.counts[region][species] = info["n"]
+            for *_, mask in unpack_cells(cells):
+                for region, bit in REGION_BITS.items():
+                    if mask & bit:
+                        self.squares[region][species] += 1
+        self.totals = {region: sum(counts.values()) for region, counts in self.counts.items()}
 
-        matches = match_names(by_name, birds)
-        self.unmatched = {
-            name: sum(counts.values()) for name, counts in by_name.items() if name not in matches
-        }
-        self.species: dict[str, Counter[Unit]] = defaultdict(Counter)
-        for name, code in matches.items():
-            self.species[code].update(by_name.pop(name))
-
-    def belongs(self, counts: Counts) -> bool:
-        return (
-            any(
-                count >= min(100, max(10, self.totals[unit] / 10_000))
-                for unit, count in counts.items()
-            )
-            or sum(count >= 5 for count in counts.values()) >= 5
+    def belongs(self, species: str, region: str) -> bool:
+        count = self.counts[region][species]
+        share = count / max(self.counts["world"][species], 1)
+        return count >= MIN_SIGHTINGS and (
+            count >= self.totals[region] / COMMON_ONE_IN
+            or share >= HOME_SHARE
+            or (self.squares[region][species] >= WIDESPREAD_SQUARES and share >= WIDESPREAD_SHARE)
         )
 
 
-def _in_lower48(unit: Unit) -> bool:
-    # Other ids, such as Midway's or blanks for offshore birds, are not lower 48 states
-    country, state = unit
-    return country == "US" and state.startswith("USA.") and state not in ("USA.2_1", "USA.12_1")
-
-
-def _counts_in(region: str, sightings: Sightings, ebird: Ebird) -> dict[str, Counts]:
-    """Each species' sightings within the region."""
-    if region == "world":
-        return dict(sightings.species)
-    if region == "lower48":
-        inside = {unit for unit in sightings.totals if _in_lower48(unit)}
-    else:
-        countries = ebird.places("country", region)
-        inside = {unit for unit in sightings.totals if unit[0] in countries}
-    return {
-        species: {unit: count for unit, count in counts.items() if unit in inside}
-        for species, counts in sightings.species.items()
-    }
+def _countries(region: str) -> set[str]:
+    return {"US"} if region == "lower48" else set(COUNTRIES[region].split())
 
 
 def _lower48_states(ebird: Ebird) -> set[str]:
-    return ebird.places("subnational1", "US") - {"US-AK", "US-HI"}
+    return ebird.states("US") - {"US-AK", "US-HI"}
 
 
 def _hidden_birds(region: str, sightings: Sightings, ebird: Ebird) -> set[str]:
     """Birds that belong although eBird publishes few or no sightings of them."""
-    countries = ebird.places("country", region)
-    if region == "lower48":
+    if region == "world":
+        # Many hidden birds live in only one country, so being on eBird's world list is enough
+        listed_in = {"world"}
+    elif region == "lower48":
         listed_in = _lower48_states(ebird)
     elif region == "aut":
-        listed_in = ebird.places("subnational1", "AU")
-    elif region == "world":
-        # Many hidden birds live in only one country, so being on any country's list is enough
-        listed_in = {"world"}
+        listed_in = ebird.states("AU")
     else:
-        listed_in = countries
+        listed_in = _countries(region)
 
-    counts = _counts_in(region, sightings, ebird)
     listed = Counter(
         species for species_list in ebird.species_lists(listed_in) for species in species_list
     )
     return {
         species
         for species, hidden_in in HIDDEN.items()
-        if (hidden_in is None or countries.intersection(hidden_in))
-        and sum(counts.get(species, {}).values()) < HIDDEN_MAX_SIGHTINGS
+        if (hidden_in is None or region == "world" or _countries(region).intersection(hidden_in))
+        and sightings.counts[region].get(species, 0) < HIDDEN_MAX_SIGHTINGS
         and listed[species] > len(listed_in) / 4
     }
 
@@ -215,22 +195,15 @@ def _hidden_birds(region: str, sightings: Sightings, ebird: Ebird) -> set[str]:
 def _escapees(region: str, ebird: Ebird) -> set[str]:
     if region == "world":
         return set()  # an escaped bird still lives wild somewhere
-    if region == "lower48":
-        return ebird.escapees(_lower48_states(ebird))
-    return ebird.escapees(ebird.places("country", region))
+    return ebird.escapees(_lower48_states(ebird) if region == "lower48" else _countries(region))
 
 
 def species_in(region: str, sightings: Sightings, ebird: Ebird) -> set[str]:
     """Codes of the species that belong in a region. Raises EbirdError if eBird fails."""
-    species = {
-        code
-        for code, counts in _counts_in(region, sightings, ebird).items()
-        if sightings.belongs(counts)
-    }
+    species = {code for code in sightings.counts[region] if sightings.belongs(code, region)}
     species |= _hidden_birds(region, sightings, ebird)
     species -= _escapees(region, ebird)
     if region == "na":
-        # Hidden birds that belong in part of North America belong in all of it
-        for part in ("lower48", "ca"):
-            species |= _hidden_birds(part, sightings, ebird) - _escapees(part, ebird)
+        # Birds that belong in part of North America belong in all of it
+        species |= species_in("lower48", sightings, ebird) | species_in("ca", sightings, ebird)
     return species

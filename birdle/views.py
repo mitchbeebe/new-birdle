@@ -9,6 +9,7 @@ from urllib.parse import quote, unquote, urlparse
 from django.contrib.auth.models import User
 from .models import Bird, Guess, Game, UserGame, Image, BirdRegion, Region
 from .forms import BirdRegionForm
+from . import ebird
 from django.core.cache import cache
 from django.db.models import Count, Exists, OuterRef, Q
 from django.http import Http404, HttpResponse, JsonResponse
@@ -392,7 +393,10 @@ def get_bird_images(bird, game=None):
         imgs = []
         for label, url, photographer in img_list:
             img, _ = Image.objects.update_or_create(
-                url=url, label=label, photographer=photographer, bird=bird
+                url=url,
+                label=ebird.strip_bird_name(label, bird),
+                photographer=ebird.strip_bird_name(photographer, bird),
+                bird=bird,
             )
             imgs.append(img)
 

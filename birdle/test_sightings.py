@@ -137,7 +137,8 @@ class GameTests(TestCase):
     def test_unsolved_game_never_names_the_bird(self):
         add_map(self.bird)
         page = self.play()
-        self.assertIn("50 reports in a year, most often in Texas.", page)
+        self.assertIn(">50 sightings per year<", page)
+        self.assertIn("in the Lower 48, most often in Texas. 50 sightings per year", page)
         self.assertIn("eBird via GBIF", page)
         self.assert_secret(page)
 
@@ -216,12 +217,19 @@ class CaptionTests(TestCase):
         return caption(SightingsMap(year=2025, regions={region: info}), region)
 
     def test_wording(self):
-        self.assertEqual(self.text(n=0), "No reports in a year.")
-        self.assertEqual(self.text(n=1, place="Texas"), "1 report in a year, in Texas.")
-        self.assertEqual(
-            self.text("world", n=1234, place="Texas, United States"),
-            "1,234 reports in a year, most often in Texas, United States.",
-        )
+        for count, text in {
+            0: "No sightings here",
+            1: "1 sighting per year",
+            999: "999 sightings per year",
+            1_000: "1K sightings per year",
+            1_234: "1.2K sightings per year",
+            9_990: "10K sightings per year",
+            34_567: "35K sightings per year",
+            999_999: "1M sightings per year",
+            2_149_000: "2.1M sightings per year",
+        }.items():
+            with self.subTest(count=count):
+                self.assertEqual(self.text(n=count, place="Texas"), text)
         self.assertIn("eBird hides some of this bird's locations", self.text(n=900, hidden=True))
 
     def test_no_data_and_unknown_region(self):

@@ -103,20 +103,27 @@ def unpack_cells(data: bytes) -> list[tuple[float, float, int, int]]:
     ]
 
 
+def rounded(count: int) -> str:
+    """A short count, like 950, 1.2K, 35K or 2.1M."""
+    for size, unit in ((1_000_000, "M"), (1_000, "K")):
+        # Just under a million is 1M, not 1000K
+        if count >= size * 0.9995:
+            value = count / size
+            return (f"{value:.1f}".removesuffix(".0") if value < 9.95 else f"{value:.0f}") + unit
+    return str(count)
+
+
 def caption(sightings: SightingsMap, region_code: str) -> str:
     region = sightings.regions.get(region_code, {})
-    count, place = region.get("n", 0), region.get("place")
-    # The map already shows which region this counts
+    count = region.get("n", 0)
+    # The map already shows where, and which region this counts
     if count == 0:
-        text = "No reports in a year"
-    elif count == 1:
-        text = "1 report in a year" + (f", in {place}" if place else "")
+        text = "No sightings here"
     else:
-        text = f"{count:,} reports in a year" + (f", most often in {place}" if place else "")
-    note = (
-        " eBird hides some of this bird's locations to protect it." if region.get("hidden") else ""
-    )
-    return f"{text}.{note}"
+        text = f"{rounded(count)} sighting{'' if count == 1 else 's'} per year"
+    if region.get("hidden"):
+        text += ". eBird hides some of this bird's locations to protect it."
+    return text
 
 
 def map_image(bird: Bird, region_code: str) -> dict[str, str] | None:
@@ -130,9 +137,11 @@ def map_image(bird: Bird, region_code: str) -> dict[str, str] | None:
     if region.get("hidden") and region.get("n", 0) < HIDDEN_BELOW:
         return {"hidden": "eBird hides this bird's locations to protect it."}
     text = caption(sightings, region_code)
+    # For players who can't see the map
+    top = f", most often in {region['place']}" if region.get("place") else ""
     return {
         "url": reverse("sightings_map", args=[sightings.token, region_code]),
-        "alt": f"Map of eBird sightings {PLACES[region_code]}. {text}",
+        "alt": f"Map of eBird sightings {PLACES[region_code]}{top}. {text}",
         "caption": text,
     }
 

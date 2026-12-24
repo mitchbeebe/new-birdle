@@ -70,6 +70,7 @@ COLORS = ["#a9d3bb", "#6fb591", "#3d8f69", "#17603f"]  # under 10, 100, 1,000 si
 INSET_COLORS = ["#8cc4a5", "#2f7d5b", "#2f7d5b", "#2f7d5b"]
 WIDTH, HEIGHT, WORLD_HEIGHT = 300, 200, 150
 INSET_WIDTH, INSET_HEIGHT = 96, 48
+CLOSEST = 26  # degrees of latitude; any closer and it is hard to tell where you are
 
 # Fewer sightings than this and a hidden bird's map would mislead more than it shows
 HIDDEN_BELOW = 50
@@ -148,21 +149,47 @@ def map_image(bird: Bird, region_code: str) -> dict[str, str] | None:
 
 @cache
 def land() -> str:
-    """Country outlines in tenths of a degree, from Natural Earth's 1:110m map (public domain)."""
+    """Country outlines in tenths of a degree, from Natural Earth's 1:50m map (public domain)."""
     return (DATA / "land.txt").read_text()
 
 
+def middle(sightings: Iterable[tuple[float, int]]) -> tuple[float, float]:
+    """The span of (position, shade) pairs without the outer 2% of sightings on each side."""
+    weighted = [(position, 10**shade) for position, shade in sorted(sightings)]
+    spare = sum(weight for _, weight in weighted) * 0.02
+
+    def edge(ordered: Iterable[tuple[float, int]]) -> float:
+        seen = 0
+        for position, weight in ordered:
+            seen += weight
+            if seen > spare:
+                break
+        return position
+
+    return edge(weighted), edge(reversed(weighted)) + CELL
+
+
 def fit(region_code: str, cells: list[tuple[float, float, int, int]]) -> dict[str, float]:
-    """The part of the world to draw: the region, stretched if needed so some of its birds show."""
+    """The part of the world to draw: the region, or closer in on where the bird is found there."""
     west, south, east, north = WINDOWS[region_code]
     height = WORLD_HEIGHT if region_code == "world" else HEIGHT
     # Regions can straddle the date line, so measure longitude from the region's middle
     left = (west + east) / 2 - 180
     points = [
-        ((x - left) % 360 + left, y)
-        for x, y, _, mask in cells
+        ((x - left) % 360 + left, y, shade)
+        for x, y, shade, mask in cells
         if region_code == "world" or mask & REGION_BITS[region_code]
     ]
+
+    if points and region_code != "world":
+        x1, x2 = middle((x, shade) for x, _, shade in points)
+        y1, y2 = middle((y, shade) for _, y, shade in points)
+        margin_x, margin_y = (max(2 * CELL, 0.15 * span) for span in (x2 - x1, y2 - y1))
+        margin_y = max(margin_y, (CLOSEST - (y2 - y1)) / 2)
+        x1, x2, y1, y2 = x1 - margin_x, x2 + margin_x, y1 - margin_y, y2 + margin_y
+        # Not worth it for a bird found across most of the region
+        if (x2 - x1) * (y2 - y1) < 0.6 * (east - west) * (north - south):
+            west, south, east, north = x1, y1, x2, y2
 
     def frame() -> dict[str, float]:
         """Pad the window to the picture's shape, at the scale that suits its latitude."""
@@ -182,12 +209,12 @@ def fit(region_code: str, cells: list[tuple[float, float, int, int]]) -> dict[st
     view = frame()
     if points and not any(
         view["west"] <= x <= view["east"] - CELL and view["south"] <= y <= view["north"] - CELL
-        for x, y in points
+        for x, y, _ in points
     ):
-        west = min(west, *(x - CELL for x, _ in points))
-        east = max(east, *(x + 2 * CELL for x, _ in points))
-        south = min(south, *(y - CELL for _, y in points))
-        north = max(north, *(y + 2 * CELL for _, y in points))
+        west = min(west, *(x - CELL for x, *_ in points))
+        east = max(east, *(x + 2 * CELL for x, *_ in points))
+        south = min(south, *(y - CELL for _, y, _ in points))
+        north = max(north, *(y + 2 * CELL for _, y, _ in points))
         view = frame()
     if region_code == "world":
         return view
@@ -201,7 +228,7 @@ def fit(region_code: str, cells: list[tuple[float, float, int, int]]) -> dict[st
             and corner[1]
             < (view["north"] - y) * view["scale_y"]
             < corner[1] + INSET_HEIGHT + CELL * view["scale_y"]
-            for x, y in points
+            for x, y, _ in points
         )
 
     right, bottom = WIDTH - INSET_WIDTH, HEIGHT - INSET_HEIGHT

@@ -109,6 +109,21 @@ class CellTests(TestCase):
                     cells = unpack_cells(pack_cells([(cell_index(gy, gx), 1, bit)]))
                     self.assertTrue(shown(region, cells), (region, gy, gx))
 
+    def test_map_closes_in_on_the_bird(self):
+        def height(*cells, region="lower48"):
+            bit = REGION_BITS["lower48"]
+            packed = pack_cells((cell_index(gy, gx), n, bit) for gy, gx, n in cells)
+            view = fit(region, unpack_cells(packed))
+            return round(view["north"] - view["south"])
+
+        florida = [(gy, -55, 500) for gy in (17, 18, 19)]
+        self.assertEqual(height(*florida), 26)
+        # One stray far away doesn't zoom the map back out
+        self.assertEqual(height(*florida, (30, -80, 1)), 26)
+        everywhere = [(gy, gx, 500) for gy in range(17, 33) for gx in range(-82, -46)]
+        self.assertEqual(height(*everywhere), height())
+        self.assertEqual(height(*florida, region="world"), height(region="world"))
+
 
 @override_settings(
     STORAGES={"staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}},

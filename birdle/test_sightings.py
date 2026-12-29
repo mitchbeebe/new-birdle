@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 import re
 import tempfile
 import zipfile
@@ -20,10 +21,13 @@ from .sightings import (
     WIDTH,
     caption,
     cell_index,
+    cell_of,
     fit,
     map_image,
     pack_cells,
+    pack_squares,
     regions_of,
+    square_index,
     unpack_cells,
 )
 from .views import get_bird_images, todays_game
@@ -53,11 +57,23 @@ def add_photos(bird, count=2):
         Image.objects.create(bird=bird, label=f"Version {i}", url=f"https://example.com/{i}.jpg")
 
 
-def add_map(bird, cells=((cell_index(20, -66), 50, REGION_BITS["lower48"]),), regions=None):
+def unpack_squares(text):
+    """{(west, south): log2 of sightings}, read the way explore.js does."""
+    index, found = 0, {}
+    for packed in json.loads(text):
+        index += packed // 16
+        found[index % 720 / 2 - 180, index // 720 / 2 - 90] = packed % 16
+    return found
+
+
+def add_map(
+    bird, cells=((cell_index(20, -66), 50, REGION_BITS["lower48"]),), regions=None, squares=""
+):
     return SightingsMap.objects.create(
         bird=bird,
         year=2025,
         cells=pack_cells(cells),
+        squares=squares,
         regions=regions or {"lower48": {"n": 50, "place": "Texas"}, "world": {"n": 50}},
     )
 
@@ -100,6 +116,22 @@ class CellTests(TestCase):
     def test_poles_and_date_line_stay_on_the_grid(self):
         self.assertEqual(cell_index(60, 0), cell_index(59, 0))
         self.assertEqual(cell_index(0, 120), cell_index(0, -120))
+
+    def test_squares(self):
+        # Austin, the south pole, the north pole on the date line, and Fiji just east of it
+        places = [(60, -196), (-180, -360), (180, 360), (-36, -360)]
+        counts = [1, 6, 1000, 10_000_000]
+        packed = pack_squares({square_index(*p): n for p, n in zip(places, counts)})
+        self.assertEqual(
+            unpack_squares(packed),
+            {(-98, 30): 0, (-180, -90): 3, (-180, 89.5): 10, (-180, -18): 15},
+        )
+        self.assertEqual(pack_squares({}), "")
+
+    def test_each_square_is_in_the_right_cell(self):
+        for gy in range(-180, 181, 7):
+            for gx in range(-360, 361, 7):
+                self.assertEqual(cell_of(square_index(gy, gx)), cell_index(gy // 3, gx // 3))
 
     def test_any_sighting_in_a_region_is_visible(self):
         # A bird seen in just one square, anywhere on Earth, must show it
@@ -251,10 +283,55 @@ class GameTests(TestCase):
         page = self.client.get("/practice/Any/Any").content.decode()
         self.assertRegex(page, r"/map/[\w-]+/world.svg")
 
+    def test_explore_map(self):
+        add_map(self.bird, squares="[3,20]")
+        for page in (
+            self.play(),
+            self.client.get("/practice/USA%20Lower%2048/Any").content.decode(),
+        ):
+            self.assertIn('id="explore-open"', page)
+            self.assertIn("50 sightings per year in the Lower 48</span>", page)
+            url = re.findall(r'data-sightings="([^"]+)"', page)[0]
+            # Practice pages have the answer in them, so only the map's own address must not
+            self.assert_secret(url)
+        self.assert_secret(self.play())
+
+        reply = self.client.get(url, headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(reply["Cache-Control"], "public, max-age=86400")
+        self.assertEqual(reply["Content-Type"], "application/json")
+        data = self.client.get(url).json()
+        self.assertEqual(data["squares"], [3, 20])
+        view = fit("lower48", unpack_cells(SightingsMap.objects.get().cells))
+        for edge, side in zip(data["view"], ("west", "south", "east", "north"), strict=True):
+            self.assertAlmostEqual(edge, view[side], 2)
+        self.assert_secret(str(data) + str(reply.headers))
+
+    def test_explore_map_is_compressed(self):
+        token = add_map(self.bird, squares=json.dumps([17] * 1000)).token
+        url = reverse("explore_map", args=[token, "world"])
+        reply = self.client.get(url, headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(reply["Content-Encoding"], "gzip")
+
+    def test_no_explore_map_without_squares_or_when_hidden(self):
+        sightings = add_map(self.bird)
+        page = self.play()
+        self.assertIn("/map/", page)
+        self.assertNotIn("explore", page)
+        url = reverse("explore_map", args=[sightings.token, "lower48"])
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+        sightings.squares = "[3]"
+        sightings.regions = {"lower48": {"n": 3, "hidden": True}}
+        sightings.save()
+        page = self.play()
+        self.assertIn("to protect it.", page)
+        self.assertNotIn("explore", page)
+
     def test_unknown_maps_are_404(self):
-        token = add_map(self.bird).token
+        token = add_map(self.bird, squares="[3]").token
         for args in [(token, "nowhere"), ("00000000-0000-0000-0000-000000000000", "world")]:
-            self.assertEqual(self.client.get(reverse("sightings_map", args=args)).status_code, 404)
+            for name in ("sightings_map", "explore_map"):
+                self.assertEqual(self.client.get(reverse(name, args=args)).status_code, 404)
 
 
 class CaptionTests(TestCase):
@@ -276,6 +353,19 @@ class CaptionTests(TestCase):
             with self.subTest(count=count):
                 self.assertEqual(self.text(n=count, place="Texas"), text)
         self.assertIn("eBird hides some of this bird's locations", self.text(n=900, hidden=True))
+
+    def test_wording_with_the_region(self):
+        for info, text in (
+            ({"n": 0}, "No sightings in Europe"),
+            ({"n": 1}, "1 sighting per year in Europe"),
+            (
+                {"n": 900, "hidden": True},
+                "900 sightings per year in Europe. "
+                "eBird hides some of this bird's locations to protect it.",
+            ),
+        ):
+            sightings = SightingsMap(year=2025, regions={"eu": info})
+            self.assertEqual(caption(sightings, "eu", "in Europe"), text)
 
     def test_no_data_and_unknown_region(self):
         bird = make_bird("secwar1")
@@ -307,12 +397,12 @@ class LoadTests(TestCase):
     def test_load(self):
         name = "SECRETUS warblerus"
         out = self.load(
-            (name, "US", "USA.44_1", 20, -66, 2025, 7),
-            (name, "US", "", 20, -66, 2025, 5),
-            (name, "US", "USA.12_1", 13, -105, 2025, 30),
-            (name, "BR", "BRA.25_1", -16, -31, 2025, 20),
-            (name, "BR", "BRA.25_1", -16, -31, 2024, 999),
-            ("Nomen nescio", "US", "USA.44_1", 20, -66, 2025, 7),
+            (name, "US", "USA.44_1", 120, -396, 2025, 7),
+            (name, "US", "", 120, -396, 2025, 5),
+            (name, "US", "USA.12_1", 78, -630, 2025, 30),
+            (name, "BR", "BRA.25_1", -96, -186, 2025, 20),
+            (name, "BR", "BRA.25_1", -96, -186, 2024, 999),
+            ("Nomen nescio", "US", "USA.44_1", 120, -396, 2025, 7),
         )
         self.assertIn("1 names match no bird: Nomen nescio", out)
         sightings = SightingsMap.objects.get(bird=self.bird)
@@ -329,23 +419,42 @@ class LoadTests(TestCase):
         self.assertEqual(cells[(-99, 30)], (1, REGION_BITS["lower48"] | REGION_BITS["na"]))
         self.assertEqual(len(cells), 3)
 
+    def test_load_makes_both_grids(self):
+        name = "Secretus warblerus"
+        self.load(
+            # Two quarter degrees in one square, then another square in the same cell
+            (name, "US", "USA.44_1", 120, -396, 2025, 3),
+            (name, "MX", "", 121, -395, 2025, 5),
+            (name, "US", "USA.44_1", 125, -391, 2025, 2),
+            (name, "BR", "", -1, -1, 2025, 1000),
+        )
+        sightings = SightingsMap.objects.get(bird=self.bird)
+        self.assertEqual(
+            unpack_squares(sightings.squares), {(-99, 30): 3, (-98, 31): 1, (-0.5, -0.5): 10}
+        )
+        self.assertEqual(
+            sorted(unpack_cells(sightings.cells)),
+            [(-99, 30, 1, REGION_BITS["lower48"] | REGION_BITS["na"]), (-1.5, -1.5, 3, 8)],
+        )
+
     def test_load_finds_birds_that_changed_genus(self):
         self.bird.genus = "Secretus"
         self.bird.scientific_name = "Secretus warblerus"
         self.bird.save()
         Bird.objects.filter(pk=self.owl.pk).update(genus="Oldus", scientific_name="Oldus alius")
-        self.load(("Oldus warblera", "US", "USA.44_1", 20, -66, 2025, 7))
+        self.load(("Oldus warblera", "US", "USA.44_1", 120, -396, 2025, 7))
         self.assertEqual(SightingsMap.objects.get(bird=self.bird).regions["world"]["n"], 7)
 
     def test_hidden_bird_gets_a_row_without_sightings(self):
-        self.load(("Secretus warblerus", "US", "USA.44_1", 20, -66, 2025, 7))
+        self.load(("Secretus warblerus", "US", "USA.44_1", 120, -396, 2025, 7))
         self.assertEqual(
             map_image(self.owl, "lower48"),
             {"hidden": "eBird hides this bird's locations to protect it."},
         )
+        self.assertEqual(SightingsMap.objects.get(bird=self.owl).squares, "")
 
     def test_reload_keeps_urls_and_drops_birds_without_data(self):
-        row = ("Secretus warblerus", "US", "USA.44_1", 20, -66, 2025, 7)
+        row = ("Secretus warblerus", "US", "USA.44_1", 120, -396, 2025, 7)
         gone = make_bird("gone1", "Gone", "Gone gone")
         self.load(row, ("Gone gone", *row[1:]))
         token = SightingsMap.objects.get(bird=self.bird).token
@@ -354,7 +463,7 @@ class LoadTests(TestCase):
         self.assertFalse(SightingsMap.objects.filter(bird=gone).exists())
 
     def test_empty_year_changes_nothing(self):
-        row = ("Secretus warblerus", "US", "USA.44_1", 20, -66, 2025, 7)
+        row = ("Secretus warblerus", "US", "USA.44_1", 120, -396, 2025, 7)
         self.load(row)
         with self.assertRaises(CommandError):
             self.load(row, year=2026)

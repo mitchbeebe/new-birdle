@@ -17,7 +17,7 @@ Including another URLconf
 from django.urls import path
 from django.contrib import admin
 from birdle import views
-from birdle.sightings import sightings_map
+from birdle.sightings import explore_map, sightings_map
 
 urlpatterns = [
     # Default paths (without region in URL)
@@ -34,6 +34,8 @@ urlpatterns = [
     path("region", views.region),
     # ty: ignore[no-matching-overload]
     path("map/<uuid:token>/<str:region_code>.svg", sightings_map, name="sightings_map"),
+    # ty: ignore[no-matching-overload]
+    path("map/<uuid:token>/<str:region_code>.json", explore_map, name="explore_map"),
     path("admin/", admin.site.urls),
     # Regional paths (with region code in URL) - after specific paths
     path("<str:region_code>/", views.daily_bird, name="daily_bird_region"),

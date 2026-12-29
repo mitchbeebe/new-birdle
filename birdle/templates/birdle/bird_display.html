@@ -1,4 +1,5 @@
 <!-- bird_display.html -->
+{% load static %}
 
 <div id="carouselControls" class="carousel slide col-lg-6 mx-auto" data-bs-ride="false" data-bs-theme="dark">
   <div class="carousel-inner">
@@ -8,7 +9,10 @@
           {% if img.hidden %}
           <div class="map-hidden">{{ img.hidden }}</div>
           {% else %}
-          <img src="{{ img.url }}" class="img-fluid d-block bird-img{% if img.caption %} map-img{% endif %}"{% if img.alt %} alt="{{ img.alt }}"{% endif %}{% if forloop.counter0 > 0 %} loading="lazy"{% endif %}>
+          <img src="{{ img.url }}" class="img-fluid d-block bird-img{% if img.caption %} map-img{% endif %}"{% if img.explore_url %} id="explore-still"{% endif %}{% if img.alt %} alt="{{ img.alt }}"{% endif %}{% if forloop.counter0 > 0 %} loading="lazy"{% endif %}>
+          {% if img.explore_url %}
+          <button type="button" id="explore-open"><i class="fas fa-up-right-and-down-left-from-center" aria-hidden="true"></i> Explore map</button>
+          {% endif %}
           {% endif %}
           <div class="img-label-wrap">
             {% if img.caption %}
@@ -32,3 +36,49 @@
   </button>
   {% endif %}
 </div>
+{# Outside the carousel, so dragging the map or pressing arrow keys doesn't change the slide #}
+{% for img in imgs %}{% if img.explore_url %}
+<dialog id="explore" aria-label="Explore map"
+  data-script="{% static 'birdle/explore.js' %}"
+  data-coast="{% static 'birdle/map/coast.txt' %}"
+  data-borders="{% static 'birdle/map/borders.txt' %}"
+  data-countries="{% static 'birdle/map/countries.json' %}"
+  data-sightings="{{ img.explore_url }}">
+  <canvas tabindex="0" role="img" aria-label="Map of sightings. Arrow keys move it, plus and minus zoom."></canvas>
+  <form method="dialog" class="explore-top">
+    <span class="explore-pill" role="status">{{ img.explore_caption }}</span>
+    <button class="explore-pill">Close</button>
+  </form>
+  <div class="explore-pill explore-key"><span><i></i><i></i><i></i><i></i></span>Fewer to more sightings</div>
+  <div class="explore-tools">
+    <button type="button" class="explore-pill" data-zoom="0">Reset</button>
+    <button type="button" class="explore-pill" data-zoom="1.6" aria-label="Zoom in">+</button>
+    <button type="button" class="explore-pill" data-zoom="0.625" aria-label="Zoom out">−</button>
+  </div>
+</dialog>
+<script>
+{
+  const dialog = document.getElementById("explore");
+  const button = document.getElementById("explore-open");
+  const status = dialog.querySelector("[role=status]");
+  const caption = status.textContent;
+  let script;
+  // Nothing downloads until the map is opened, not even its code
+  const load = () => new Promise((resolve, reject) => {
+    document.head.append(Object.assign(document.createElement("script"), {
+      src: dialog.dataset.script, onload: resolve, onerror: reject
+    }));
+  }).catch((error) => { script = null; throw error; });
+  const open = () => {
+    status.textContent = caption;
+    dialog.showModal();
+    script ??= load();
+    script.then(() => openExploreMap(dialog)).catch(() => {
+      status.textContent = "The map did not load. Close it and try again.";
+    });
+  };
+  button.onclick = document.getElementById("explore-still").onclick = open;
+  dialog.onclose = () => button.focus();
+}
+</script>
+{% endif %}{% endfor %}

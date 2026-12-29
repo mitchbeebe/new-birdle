@@ -1,6 +1,7 @@
 import json
 import sys
 import tempfile
+from array import array
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -13,15 +14,25 @@ from django.db import transaction
 from birdle.gbif import EBIRD_DATASET, export, latest_year, read_rows
 from birdle.models import Bird, SightingsMap
 from birdle.regions import match_names
-from birdle.sightings import COUNTRIES, DATA, REGION_BITS, cell_index, pack_cells, regions_of
+from birdle.sightings import (
+    COUNTRIES,
+    DATA,
+    REGION_BITS,
+    cell_of,
+    pack_cells,
+    pack_squares,
+    regions_of,
+    square_index,
+)
 
+# The grid is finer than any map shows, so map squares can change size without a new export
 SQL = """SELECT v_scientificname AS species, countrycode, level1gid,
-FLOOR(decimallatitude / 1.5) AS gy, FLOOR(decimallongitude / 1.5) AS gx, "year", COUNT(*) AS n
+FLOOR(decimallatitude / 0.25) AS gy, FLOOR(decimallongitude / 0.25) AS gx, "year", COUNT(*) AS n
 FROM occurrence
 WHERE datasetkey = '{dataset}' AND "year" = {year} AND occurrencestatus = 'DETECTED'
 AND hascoordinate = TRUE
 GROUP BY v_scientificname, countrycode, level1gid,
-FLOOR(decimallatitude / 1.5), FLOOR(decimallongitude / 1.5), "year\""""
+FLOOR(decimallatitude / 0.25), FLOOR(decimallongitude / 0.25), "year\""""
 
 
 def place_names(states: set[str]) -> dict[str, tuple[str, str]]:
@@ -64,8 +75,9 @@ class Command(BaseCommand):
         ids = {bird.species_code: bird.pk for bird in all_birds}
         names = {row["species"] for row in read_rows(path)}
         birds = {name: ids[code] for name, code in match_names(names, all_birds).items()}
-        # Per bird: {cell: sightings << 8 | region mask}, sightings by state and by region
-        cells = defaultdict(dict)
+        # Per bird: its rows, each packed into one number to save memory (sightings << 32 |
+        # square << 8 | region mask), then sightings by state and by region
+        rows = defaultdict(lambda: array("Q"))
         states = defaultdict(Counter)
         totals = defaultdict(Counter)
         unmatched = Counter()
@@ -80,14 +92,14 @@ class Command(BaseCommand):
             # Interned because these few strings repeat a million times
             country, state = sys.intern(row["countrycode"]), sys.intern(row["level1gid"])
             regions = regions_of(country, state)
-            index = cell_index(int(row["gy"]), int(row["gx"]))
+            index = square_index(int(row["gy"]) // 2, int(row["gx"]) // 2)
             mask = sum(REGION_BITS[region] for region in regions)
-            cells[bird][index] = cells[bird].get(index, 0) + (count << 8) | mask
+            rows[bird].append(count << 32 | index << 8 | mask)
             for region in ["world", *regions]:
                 totals[bird][region] += count
             if state:
                 states[bird][country, state] += count
-        if not cells:
+        if not rows:
             raise CommandError(f"No sightings from {year} in {path}")
 
         # Each region's top state, biggest first so the first one seen in a region wins
@@ -100,7 +112,7 @@ class Command(BaseCommand):
 
         hidden = self.hidden_regions()
         maps = []
-        mapped = cells.keys() | hidden.keys()
+        mapped = rows.keys() | hidden.keys()
         for bird in mapped:
             regions = {}
             for region in totals[bird].keys() | hidden.get(bird, set()):
@@ -111,8 +123,21 @@ class Command(BaseCommand):
                     info["place"] = place[0] if same else ", ".join(place)
                 if region in hidden.get(bird, set()):
                     info["hidden"] = True
-            packed = pack_cells((i, v >> 8, v & 255) for i, v in cells.pop(bird, {}).items())
-            maps.append(SightingsMap(bird_id=bird, year=year, cells=packed, regions=regions))
+            squares, cells, masks = Counter(), Counter(), Counter()
+            for packed in rows.pop(bird, ()):
+                count, square, mask = packed >> 32, packed >> 8 & 0xFFFFFF, packed & 0xFF
+                squares[square] += count
+                cells[cell_of(square)] += count
+                masks[cell_of(square)] |= mask
+            maps.append(
+                SightingsMap(
+                    bird_id=bird,
+                    year=year,
+                    cells=pack_cells((cell, n, masks[cell]) for cell, n in cells.items()),
+                    squares=pack_squares(squares),
+                    regions=regions,
+                )
+            )
 
         with transaction.atomic():
             # Tokens stay the same, so open pages keep working
@@ -121,7 +146,7 @@ class Command(BaseCommand):
                 batch_size=500,
                 update_conflicts=True,
                 unique_fields=["bird"],
-                update_fields=["year", "cells", "regions"],
+                update_fields=["year", "cells", "squares", "regions"],
             )
             SightingsMap.objects.exclude(bird__in=mapped).delete()
 

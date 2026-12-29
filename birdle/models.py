@@ -145,8 +145,14 @@ class SightingsMap(models.Model):
     year = models.PositiveSmallIntegerField()
     # Grid squares with sightings, packed by birdle.sightings.pack_cells
     cells = models.BinaryField()
+    # Finer squares for the explore map, from birdle.sightings.pack_squares; "" if not loaded
+    squares = models.TextField(default="")
     # {region code: {"n": sightings, "place": where most were, "hidden": True if eBird hides some}}
     regions = models.JSONField()
+
+    if TYPE_CHECKING:
+        # Annotated in birdle/sightings.py, to check for squares without loading them
+        has_squares: bool
 
     def __str__(self):
         return f"{self.bird} {self.year}"

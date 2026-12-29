@@ -1,12 +1,14 @@
 """Maps of where eBird users reported a bird, drawn as SVG from data stored by load_sightings."""
 
+import json
 import math
 import struct
 from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
 
-from django.http import Http404, HttpResponse
+from django.db.models import Q
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.cache import cache_control
@@ -15,8 +17,9 @@ from django.views.decorators.gzip import gzip_page
 from .models import Bird, SightingsMap
 
 DATA = Path(__file__).parent / "data"
-CELL = 1.5  # degrees; the grid load_sightings asks GBIF for
+CELL = 1.5  # degrees
 COLS, ROWS = 240, 120
+SQUARE_COLS, SQUARE_ROWS = 720, 360  # the explore map's 0.5 degree grid, 3 by 3 to a cell
 
 # The countries eBird puts in each region (ref/region/list/country/{code}, December 2026).
 # lower48 is part of a country, so regions_of() handles it separately.
@@ -90,6 +93,30 @@ def cell_index(gy: int, gx: int) -> int:
     return min(gy + ROWS // 2, ROWS - 1) * COLS + (gx + COLS // 2) % COLS
 
 
+def square_index(gy: int, gx: int) -> int:
+    return (
+        min(gy + SQUARE_ROWS // 2, SQUARE_ROWS - 1) * SQUARE_COLS
+        + (gx + SQUARE_COLS // 2) % SQUARE_COLS
+    )
+
+
+def cell_of(square: int) -> int:
+    """The index of the cell that a square is in."""
+    return square // SQUARE_COLS // 3 * COLS + square % SQUARE_COLS // 3
+
+
+def pack_squares(squares: dict[int, int]) -> str:
+    """Pack {square index: sightings} into a JSON list for explore.js, which has the reverse.
+
+    Each number is (steps from the previous square) * 16 + log2(sightings), rounded.
+    """
+    packed, previous = [], 0
+    for index, count in sorted(squares.items()):
+        packed.append((index - previous) * 16 + min(15, round(math.log2(count))))
+        previous = index
+    return json.dumps(packed, separators=(",", ":")) if packed else ""
+
+
 def pack_cells(cells: Iterable[tuple[int, int, int]]) -> bytes:
     """Pack (cell index, sightings, region mask) into 4 bytes a cell, keeping only the shade."""
     return b"".join(
@@ -116,14 +143,14 @@ def rounded(count: int) -> str:
     return str(count)
 
 
-def caption(sightings: SightingsMap, region_code: str) -> str:
+def caption(sightings: SightingsMap, region_code: str, where: str = "") -> str:
     region = sightings.regions.get(region_code, {})
     count = region.get("n", 0)
-    # The map already shows where, and which region this counts
+    # The still map already shows where, and which region this counts, so it leaves out where
     if count == 0:
-        text = "No sightings here"
+        text = f"No sightings {where or 'here'}"
     else:
-        text = f"{rounded(count)} sighting{'' if count == 1 else 's'} per year"
+        text = f"{rounded(count)} sighting{'' if count == 1 else 's'} per year {where}".rstrip()
     if region.get("hidden"):
         text += ". eBird hides some of this bird's locations to protect it."
     return text
@@ -131,7 +158,12 @@ def caption(sightings: SightingsMap, region_code: str) -> str:
 
 def map_image(bird: Bird, region_code: str) -> dict[str, str] | None:
     """The sightings map as an entry for the image carousel; None if the bird has no data."""
-    sightings = SightingsMap.objects.filter(bird=bird).defer("cells").first()
+    sightings = (
+        SightingsMap.objects.filter(bird=bird)
+        .defer("cells", "squares")
+        .annotate(has_squares=~Q(squares=""))
+        .first()
+    )
     if sightings is None:
         return None
     if region_code not in WINDOWS:
@@ -142,11 +174,15 @@ def map_image(bird: Bird, region_code: str) -> dict[str, str] | None:
     text = caption(sightings, region_code)
     # For players who can't see the map
     top = f", most often in {region['place']}" if region.get("place") else ""
-    return {
+    image = {
         "url": reverse("sightings_map", args=[sightings.token, region_code]),
         "alt": f"Map of eBird sightings {PLACES[region_code]}{top}. {text}",
         "caption": text,
     }
+    if sightings.has_squares:
+        image["explore_url"] = reverse("explore_map", args=[sightings.token, region_code])
+        image["explore_caption"] = caption(sightings, region_code, PLACES[region_code])
+    return image
 
 
 @cache
@@ -307,3 +343,20 @@ def sightings_map(request, token, region_code) -> HttpResponse:
         },
     }
     return render(request, "birdle/sightings_map.svg", context, content_type="image/svg+xml")
+
+
+@gzip_page  # ty: ignore[invalid-argument-type]
+@cache_control(public=True, max_age=60 * 60 * 24)
+def explore_map(request, token, region_code) -> JsonResponse:
+    """What explore.js draws: all the bird's squares, and the still map's view to start from."""
+    if region_code not in WINDOWS:
+        raise Http404("Region not found")
+    sightings = get_object_or_404(SightingsMap.objects.exclude(squares=""), token=token)
+    view = fit(region_code, unpack_cells(sightings.cells))
+    return JsonResponse(
+        {
+            "view": [round(view[side], 2) for side in ("west", "south", "east", "north")],
+            "squares": json.loads(sightings.squares),
+        },
+        json_dumps_params={"separators": (",", ":")},
+    )

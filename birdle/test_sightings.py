@@ -122,7 +122,37 @@ class CellTests(TestCase):
         self.assertEqual(height(*florida, (30, -80, 1)), 26)
         everywhere = [(gy, gx, 500) for gy in range(17, 33) for gx in range(-82, -46)]
         self.assertEqual(height(*everywhere), height())
-        self.assertEqual(height(*florida, region="world"), height(region="world"))
+        # The world map stays further out, for a player with no region to go on
+        self.assertEqual(height(*florida, region="world"), 36)
+
+    def test_world_map(self):
+        def world(*cells):
+            return fit("world", unpack_cells(pack_cells((cell_index(*c), 500, 0) for c in cells)))
+
+        everywhere = world(*((gy, gx) for gy in range(-35, 45, 5) for gx in range(-120, 120, 5)))
+        self.assertEqual(everywhere, fit("world", []))
+        self.assertNotIn("inset_x", everywhere)
+
+        # A range across the date line stays in one piece: 177 to -177 degrees
+        pacific = world((-12, 118), (-12, 119), (-12, -120), (-12, -119))
+        self.assertIn("inset_x", pacific)
+        self.assertLess(pacific["east"] - pacific["west"], 90)
+        self.assertAlmostEqual((pacific["west"] + pacific["east"]) / 2, 180)
+
+        # Nothing beyond the poles, and a bird anywhere on Earth can be seen
+        for gy in range(-60, 60, 3):
+            for gx in range(-120, 120, 3):
+                view = world((gy, gx))
+                self.assertLessEqual(view["north"], 90.001)
+                self.assertGreaterEqual(view["south"], -90.001)
+                x, y = gx * CELL, gy * CELL
+                self.assertTrue(
+                    view["south"] <= y <= view["north"] - CELL
+                    and any(
+                        view["west"] <= x + turn <= view["east"] - CELL for turn in (-360, 0, 360)
+                    ),
+                    (gy, gx),
+                )
 
 
 @override_settings(

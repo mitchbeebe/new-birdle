@@ -71,6 +71,8 @@ INSET_COLORS = ["#8cc4a5", "#2f7d5b", "#2f7d5b", "#2f7d5b"]
 WIDTH, HEIGHT, WORLD_HEIGHT = 300, 200, 150
 INSET_WIDTH, INSET_HEIGHT = 96, 48
 CLOSEST = 26  # degrees of latitude; any closer and it is hard to tell where you are
+CLOSEST_WORLD = 36  # further out than in a region, which already narrows down where you are
+STRAYS, STRAYS_WORLD = 0.02, 0.01  # share of sightings on each side that may fall off the map
 
 # Fewer sightings than this and a hidden bird's map would mislead more than it shows
 HIDDEN_BELOW = 50
@@ -153,10 +155,10 @@ def land() -> str:
     return (DATA / "land.txt").read_text()
 
 
-def middle(sightings: Iterable[tuple[float, int]]) -> tuple[float, float]:
-    """The span of (position, shade) pairs without the outer 2% of sightings on each side."""
+def middle(sightings: Iterable[tuple[float, int]], strays: float) -> tuple[float, float]:
+    """The span of (position, shade) pairs without the outermost strays on each side."""
     weighted = [(position, 10**shade) for position, shade in sorted(sightings)]
-    spare = sum(weight for _, weight in weighted) * 0.02
+    spare = sum(weight for _, weight in weighted) * strays
 
     def edge(ordered: Iterable[tuple[float, int]]) -> float:
         seen = 0
@@ -169,44 +171,71 @@ def middle(sightings: Iterable[tuple[float, int]]) -> tuple[float, float]:
     return edge(weighted), edge(reversed(weighted)) + CELL
 
 
+def widest_gap(longitudes: Iterable[float]) -> float:
+    """The middle of the widest stretch around the globe without any of these longitudes."""
+    ordered = sorted(set(longitudes))
+    following = [*ordered[1:], ordered[0] + 360]
+    width, start = max((b - a, a) for a, b in zip(ordered, following))
+    return start + width / 2
+
+
 def fit(region_code: str, cells: list[tuple[float, float, int, int]]) -> dict[str, float]:
     """The part of the world to draw: the region, or closer in on where the bird is found there."""
     west, south, east, north = WINDOWS[region_code]
-    height = WORLD_HEIGHT if region_code == "world" else HEIGHT
-    # Regions can straddle the date line, so measure longitude from the region's middle
-    left = (west + east) / 2 - 180
+    world = whole_world = region_code == "world"
+    # Regions and ranges can straddle the date line, so measure longitude from the region's middle,
+    # or for the world from wherever splits the bird's range least
+    left = widest_gap(x for x, *_ in cells) if world and cells else (west + east) / 2 - 180
     points = [
         ((x - left) % 360 + left, y, shade)
         for x, y, shade, mask in cells
-        if region_code == "world" or mask & REGION_BITS[region_code]
+        if world or mask & REGION_BITS[region_code]
     ]
 
-    if points and region_code != "world":
-        x1, x2 = middle((x, shade) for x, _, shade in points)
-        y1, y2 = middle((y, shade) for _, y, shade in points)
+    if points:
+        strays = STRAYS_WORLD if world else STRAYS
+        x1, x2 = middle(((x, shade) for x, _, shade in points), strays)
+        if x1 + x2 > 360:
+            points = [(x - 360, y, shade) for x, y, shade in points]
+            x1, x2 = x1 - 360, x2 - 360
+        y1, y2 = middle(((y, shade) for _, y, shade in points), strays)
         margin_x, margin_y = (max(2 * CELL, 0.15 * span) for span in (x2 - x1, y2 - y1))
-        margin_y = max(margin_y, (CLOSEST - (y2 - y1)) / 2)
+        closest = CLOSEST_WORLD if world else CLOSEST
+        margin_y = max(margin_y, (closest - (y2 - y1)) / 2)
         x1, x2, y1, y2 = x1 - margin_x, x2 + margin_x, y1 - margin_y, y2 + margin_y
         # Not worth it for a bird found across most of the region
         if (x2 - x1) * (y2 - y1) < 0.6 * (east - west) * (north - south):
             west, south, east, north = x1, y1, x2, y2
+            whole_world = False
 
     def frame() -> dict[str, float]:
         """Pad the window to the picture's shape, at the scale that suits its latitude."""
-        squash = math.cos(math.radians((south + north) / 2)) if region_code != "world" else 0.79
+        height = WORLD_HEIGHT if whole_world else HEIGHT
+        squash = 0.79 if whole_world else math.cos(math.radians((south + north) / 2))
         scale = min(WIDTH / ((east - west) * squash), height / (north - south))
         spare_x = (WIDTH / scale / squash - (east - west)) / 2
         spare_y = (height / scale - (north - south)) / 2
+        # Slide away from the poles rather than show what is beyond them
+        beyond = max(north + spare_y - 90, 0) + min(south - spare_y + 90, 0) if world else 0
         return {
             "west": west - spare_x,
-            "north": north + spare_y,
+            "north": north + spare_y - beyond,
             "east": east + spare_x,
-            "south": south - spare_y,
+            "south": south - spare_y - beyond,
             "scale_x": scale * squash,
             "scale_y": scale,
+            "height": height,
         }
 
     view = frame()
+    _, bottom, _, top = WINDOWS["world"]
+    if world and (
+        view["north"] - view["south"] > top - bottom or view["east"] - view["west"] > 360
+    ):
+        # The bird is too widespread to gain anything
+        west, south, east, north = WINDOWS["world"]
+        whole_world = True
+        view = frame()
     if points and not any(
         view["west"] <= x <= view["east"] - CELL and view["south"] <= y <= view["north"] - CELL
         for x, y, _ in points
@@ -216,10 +245,10 @@ def fit(region_code: str, cells: list[tuple[float, float, int, int]]) -> dict[st
         south = min(south, *(y - CELL for _, y, _ in points))
         north = max(north, *(y + 2 * CELL for _, y, _ in points))
         view = frame()
-    if region_code == "world":
+    if whole_world:
         return view
 
-    # Put the world inset in the corner where it covers the fewest of the region's sightings
+    # Put the world inset in the corner where it covers the fewest sightings
     def covered(corner: tuple[int, int]) -> int:
         return sum(
             corner[0] - CELL * view["scale_x"]
@@ -262,7 +291,7 @@ def sightings_map(request, token, region_code) -> HttpResponse:
         "shades": shades,
         "view": view,
         "width": WIDTH,
-        "height": WORLD_HEIGHT if region_code == "world" else HEIGHT,
+        "height": view["height"],
         "shift_x": -west,
         "shift_y": north,
         # Draw the world again on whichever side of the date line the view reaches
